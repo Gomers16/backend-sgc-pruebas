@@ -30,6 +30,14 @@ import { calcularPct, calcularSemaforo, type SemaforoColor } from '#services/sem
 import { TIPO_AGENTE_TELE, ZONA_TELE } from '#services/telemercadeo_gestion_service'
 import { columnaOrigenDateo } from '#services/telemercadeo_origen_service'
 
+/** Etiqueta de cada medio de contacto (Excel de Control y Súper Informe). */
+export const MEDIO_LABEL: Record<string, string> = {
+  LLAMADA: 'Llamada',
+  WHATSAPP: 'WhatsApp',
+  SMS: 'Mensaje de texto',
+  CORREO: 'Correo',
+}
+
 export const METRICAS_META = ['gestiones', 'dateos', 'exitosos'] as const
 export type MetricaMeta = (typeof METRICAS_META)[number]
 

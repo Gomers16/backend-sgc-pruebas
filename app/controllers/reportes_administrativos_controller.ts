@@ -49,6 +49,12 @@ import {
 } from '#services/reporte_segunda_vez_service'
 import { obtenerResumenContable, textoRechazo, type ResumenContableRango } from '#services/resumen_contable_service'
 import {
+  obtenerTelemercadeoSuperInforme,
+  type ConteosTele,
+  type SeccionTelemercadeo,
+} from '#services/super_informe_telemercadeo_service'
+import { MEDIO_LABEL } from '#services/telemercadeo_resumen_service'
+import {
   mesesEnRango,
   resolverMetaAsesoresPeriodo,
   resolverMetasAsesores,
@@ -1013,7 +1019,7 @@ function siDibujarAvisoCanal(doc: any, aviso: { aplica: boolean; mensaje: string
 }
 
 /**
- * Construye el PDF completo del Súper Informe: portada + 8 secciones (una
+ * Construye el PDF completo del Súper Informe: portada + 9 secciones (una
  * por página), reutilizando los datos ya calculados/verificados por los
  * compute*() de cada reporte — este builder solo dibuja, no vuelve a
  * calcular nada.
@@ -1041,10 +1047,12 @@ type SuperInformeDatos = {
     ReturnType<ReportesAdministrativosController['computeReconciliacionFacturacionRtm']>
   >
   resumenContable: ResumenContableRango
+  // Telemercadeo (9): mismo cálculo que Control de Telemercadeo → Resumen.
+  telemercadeo: SeccionTelemercadeo
 }
 
 /**
- * Dibuja la portada + las 8 secciones (todo EXCEPTO el pie de página) sobre
+ * Dibuja la portada + las 9 secciones (todo EXCEPTO el pie de página) sobre
  * un `doc` ya creado. Se usa dos veces desde construirSuperInformePdf():
  * una pasada "sonda" (para saber cuántas páginas físicas va a ocupar,
  * incluyendo el desborde automático de las tablas largas) y una pasada real
@@ -1752,6 +1760,121 @@ async function dibujarContenidoSuperInforme(doc: any, datos: SuperInformeDatos, 
       { width: SI_ANCHO_UTIL }
     )
   doc.fillColor('#000000')
+
+  // ===== 9. Telemercadeo =====
+  doc.addPage()
+  await siDibujarSeccionTelemercadeo(doc, datos.telemercadeo)
+}
+
+/** "12,5%" o "—" (tasa null: denominador 0). Misma tasa que Control de Telemercadeo. */
+function siTextoTasa(v: number | null): string {
+  return v === null
+    ? '—'
+    : `${v.toLocaleString('es-CO', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+}
+
+/** Fila de tabla con los 4 conteos de Telemercadeo. */
+function siFilaConteosTele(c: ConteosTele) {
+  return {
+    gestiones: formatNumPdf(c.gestiones),
+    dateos: formatNumPdf(c.dateos),
+    exitosos: formatNumPdf(c.exitosos),
+    turnos: formatNumPdf(c.turnos),
+  }
+}
+
+const SI_COLUMNAS_CONTEOS_TELE = [
+  { label: 'Gestiones', property: 'gestiones', width: 78, align: 'right' as const },
+  { label: 'Dateos', property: 'dateos', width: 78, align: 'right' as const },
+  { label: 'Exitosos', property: 'exitosos', width: 78, align: 'right' as const },
+  { label: 'Turnos', property: 'turnos', width: 78, align: 'right' as const },
+]
+
+/**
+ * Sección 9 "Telemercadeo": embudo, por asesor, por origen y por medio. Los
+ * números salen de super_informe_telemercadeo_service (resumenTelemercadeo,
+ * el mismo de Control). Sin metas, comisiones ni dinero.
+ */
+async function siDibujarSeccionTelemercadeo(doc: any, t: SeccionTelemercadeo) {
+  siDibujarTituloSeccion(
+    doc,
+    9,
+    'Telemercadeo',
+    'Mismo cálculo que Control de Telemercadeo → Resumen, para el rango y la sede del informe. Gestiones por su fecha; dateos, exitosos y turnos de esas gestiones (más los dateos de Telemercadeo con origen y sin gestión, por la fecha del dateo). Sin comisiones: los dateos de Telemercadeo no generan comisión.'
+  )
+  const nota = () => {
+    doc.moveDown(0.6)
+    doc
+      .font('Helvetica-Oblique')
+      .fontSize(7)
+      .fillColor(SI_COLOR_GRIS)
+      .text(
+        'Los turnos cuentan por el dateo. Los turnos marcados "Call Center" sin dateo no entran (hasta que se implemente el origen en el turno).',
+        SI_MARGEN_X,
+        doc.y,
+        { width: SI_ANCHO_UTIL }
+      )
+    doc.fillColor('#000000')
+  }
+  const aviso = (texto: string) => {
+    doc
+      .font('Helvetica')
+      .fontSize(10)
+      .fillColor(SI_COLOR_GRIS)
+      .text(texto, SI_MARGEN_X, doc.y, { width: SI_ANCHO_UTIL })
+    doc.fillColor('#000000')
+  }
+
+  if (!t.disponible || !t.totales) {
+    aviso(t.motivo ?? 'No disponible para este rango.')
+    return
+  }
+  if (t.sin_datos) {
+    aviso('Sin gestiones en el período.')
+    nota()
+    return
+  }
+
+  const tot = t.totales
+  siDibujarSubtitulo(doc, 'Embudo')
+  siDibujarKpis(doc, [
+    { label: 'Gestiones', value: formatNumPdf(tot.gestiones) },
+    { label: 'Dateos', value: formatNumPdf(tot.dateos) },
+    { label: 'Dateos exitosos', value: formatNumPdf(tot.exitosos) },
+    { label: 'Turnos (vinieron)', value: formatNumPdf(tot.turnos) },
+    { label: 'Dateos / gestiones', value: siTextoTasa(tot.tasa_dateo) },
+    { label: 'Exitosos / dateos', value: siTextoTasa(tot.tasa_exito_sobre_dateos) },
+    { label: 'Exitosos / gestiones', value: siTextoTasa(tot.tasa_exito_sobre_gestiones) },
+    { label: 'Turnos / gestiones', value: siTextoTasa(tot.tasa_turno_sobre_gestiones) },
+  ])
+
+  doc.moveDown(0.4)
+  siDibujarSubtitulo(doc, 'Por asesor de Telemercadeo')
+  await siDibujarTabla(
+    doc,
+    [{ label: 'Asesor', property: 'asesor', width: 200 }, ...SI_COLUMNAS_CONTEOS_TELE],
+    t.por_asesor.map((a) => ({
+      asesor: a.activo ? a.nombre : `${a.nombre} (inactivo)`,
+      ...siFilaConteosTele(a),
+    }))
+  )
+
+  doc.moveDown(0.6)
+  siDibujarSubtitulo(doc, 'Por origen')
+  await siDibujarTabla(
+    doc,
+    [{ label: 'Origen', property: 'origen', width: 200 }, ...SI_COLUMNAS_CONTEOS_TELE],
+    t.por_origen.map((o) => ({ origen: o.nombre, ...siFilaConteosTele(o) }))
+  )
+
+  doc.moveDown(0.6)
+  siDibujarSubtitulo(doc, 'Por medio')
+  await siDibujarTabla(
+    doc,
+    [{ label: 'Medio', property: 'medio', width: 200 }, ...SI_COLUMNAS_CONTEOS_TELE],
+    t.por_medio.map((m) => ({ medio: MEDIO_LABEL[m.medio] ?? m.medio, ...siFilaConteosTele(m) }))
+  )
+  nota()
 }
 
 /**
@@ -2029,6 +2152,17 @@ export default class ReportesAdministrativosController {
     const { fechaInicio, fechaFin, error } = parseRangoFechas(request)
     if (error) return response.badRequest({ message: error })
     return await obtenerResumenContable(fechaInicio, fechaFin)
+  }
+
+  /**
+   * GET /reportes-admin/super-informe/telemercadeo?fecha_inicio=&fecha_fin=
+   * Sección 9 del Súper Informe (vista previa). Mismo cálculo que
+   * GET /api/telemercadeo/resumen (super_informe_telemercadeo_service.ts).
+   */
+  public async superInformeTelemercadeo({ request, response }: HttpContext) {
+    const { fechaInicio, fechaFin, error } = parseRangoFechas(request)
+    if (error) return response.badRequest({ message: error })
+    return await obtenerTelemercadeoSuperInforme(fechaInicio, fechaFin)
   }
 
   /**
@@ -7510,10 +7644,10 @@ export default class ReportesAdministrativosController {
 
   /**
    * GET /reportes-admin/super-informe/pdf?fecha_inicio=&fecha_fin=
-   * Súper Informe consolidado: portada + 8 secciones (Meta Mensual, Meta
+   * Súper Informe consolidado: portada + 9 secciones (Meta Mensual, Meta
    * Comercial por Asesor, Ingresos por Canal, Servicios (RTM), Retención
    * de Clientes, Descuentos, Producción por Líder, Resumen contable RTM y
-   * servicios). Reutiliza exactamente
+   * servicios, Telemercadeo). Reutiliza exactamente
    * los mismos compute*() ya verificados contra cada reporte individual —
    * no recalcula nada por su cuenta (salvo el rango anterior de Ingresos
    * por Canal, usado solo para el comparativo).
@@ -7537,6 +7671,7 @@ export default class ReportesAdministrativosController {
       produccionLider,
       reconciliacionRtm,
       resumenContable,
+      telemercadeo,
     ] = await Promise.all([
       this.computeMetaMensualSuperInforme(fechaInicio, fechaFin),
       this.computeMetaComercialSuperInforme(fechaInicio, fechaFin),
@@ -7550,6 +7685,7 @@ export default class ReportesAdministrativosController {
       this.computeProduccionPorLider(fechaInicio, fechaFin),
       this.computeReconciliacionFacturacionRtm(fechaInicio, fechaFin),
       obtenerResumenContable(fechaInicio, fechaFin),
+      obtenerTelemercadeoSuperInforme(fechaInicio, fechaFin),
     ])
 
     const generadoPor = auth.user ? `${auth.user.nombres} ${auth.user.apellidos}` : 'Usuario del sistema'
@@ -7570,6 +7706,7 @@ export default class ReportesAdministrativosController {
       produccionLider,
       reconciliacionRtm,
       resumenContable,
+      telemercadeo,
     })
 
     const fileName = `Super_Informe_${fechaInicio}_${fechaFin}.pdf`

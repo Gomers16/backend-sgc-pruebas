@@ -43,6 +43,7 @@ import {
   copiarMetas,
   guardarMetas,
   listarMetas,
+  MEDIO_LABEL,
   miResumen,
   parseRango,
   resumenTelemercadeo,
@@ -55,12 +56,6 @@ const ROLES_CONTROL = ['SUPER_ADMIN', 'GERENCIA']
 /** Tope de filas de la hoja "Gestiones" del Excel; si se supera se avisa (nunca en silencio). */
 const maxDetalleExcel = () => Number(process.env.TELE_EXCEL_MAX_DETALLE ?? 20000)
 
-const MEDIO_LABEL: Record<string, string> = {
-  LLAMADA: 'Llamada',
-  WHATSAPP: 'WhatsApp',
-  SMS: 'Mensaje de texto',
-  CORREO: 'Correo',
-}
 const RESULTADO_LABEL: Record<string, string> = {
   SIN_RESPUESTA: 'Sin respuesta',
   NUMERO_EQUIVOCADO: 'Número equivocado',
