@@ -87,6 +87,21 @@ router
         }),
       ])
 
+    // 🆕 (2026-11-30) Selector de Crear/Editar turno con canal Telemercadeo:
+    // asesores de Telemercadeo activos de la sede activa y orígenes activos
+    // (solo id y nombre). Mismos roles que crear turno.
+    router
+      .get('/turnos-rtm/telemercadeo/opciones', async (ctx) => {
+        const { default: TurnosRtmController } = await import('#controllers/turnos_rtms_controller')
+        return new TurnosRtmController().opcionesTelemercadeo(ctx)
+      })
+      .use([
+        middleware.auth(),
+        middleware.checkRole({
+          roles: ['SUPER_ADMIN', 'GERENCIA', 'OPERATIVO_TURNOS', 'TRAMITADOR'],
+        }),
+      ])
+
     router
       .post('/turnos-rtm/:id/cerrar', async (ctx) => {
         const { default: TurnosCierreController } = await import(

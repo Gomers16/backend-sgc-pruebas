@@ -1809,7 +1809,7 @@ async function siDibujarSeccionTelemercadeo(doc: any, t: SeccionTelemercadeo) {
       .fontSize(7)
       .fillColor(SI_COLOR_GRIS)
       .text(
-        'Los turnos cuentan por el dateo. Los turnos marcados "Call Center" sin dateo no entran (hasta que se implemente el origen en el turno).',
+        'Con dateo, el turno cuenta por el dateo (su asesor y su origen). Sin dateo, los turnos directos de Telemercadeo cuentan por el asesor y el origen del turno; los turnos viejos sin asesor ni origen no entran.',
         SI_MARGEN_X,
         doc.y,
         { width: SI_ANCHO_UTIL }
@@ -1842,6 +1842,7 @@ async function siDibujarSeccionTelemercadeo(doc: any, t: SeccionTelemercadeo) {
     { label: 'Dateos', value: formatNumPdf(tot.dateos) },
     { label: 'Dateos exitosos', value: formatNumPdf(tot.exitosos) },
     { label: 'Turnos (vinieron)', value: formatNumPdf(tot.turnos) },
+    { label: 'De ellos, turnos directos (sin dateo)', value: formatNumPdf(tot.turnos_directos) },
     { label: 'Dateos / gestiones', value: siTextoTasa(tot.tasa_dateo) },
     { label: 'Exitosos / dateos', value: siTextoTasa(tot.tasa_exito_sobre_dateos) },
     { label: 'Exitosos / gestiones', value: siTextoTasa(tot.tasa_exito_sobre_gestiones) },

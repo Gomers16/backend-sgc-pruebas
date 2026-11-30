@@ -43,7 +43,7 @@ export const CANALES_REPORTE = ['FACHADA', 'REDES', 'TELE', 'ASESOR', 'GOOGLE_AD
 export const NOMBRE_CANAL_REPORTE: Record<string, string> = {
   FACHADA: 'Fachada',
   REDES: 'Redes Sociales',
-  TELE: 'Call Center',
+  TELE: 'Telemercadeo',
   ASESOR: 'Asesor',
   ASESOR_COMERCIAL: 'Asesor comercial',
   [COMERCIAL_POR_CONVENIO]: 'de los cuales, por convenio',

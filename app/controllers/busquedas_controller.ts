@@ -232,6 +232,8 @@ export default class BusquedasController {
             canal: canalSimple(dateo.canal) ?? 'FACHADA',
             servicioId: dateo.servicioId ?? null,
             servicioCodigo: (dateo as any).servicio?.codigoServicio ?? null,
+            // 🆕 (2026-11-30) origen de Telemercadeo del dateo (precarga Crear turno)
+            telemercadeo_origen_id: dateo.telemercadeoOrigenId ?? null,
             agente: (dateo as any).agente
               ? {
                   id: (dateo as any).agente.id,
@@ -253,6 +255,7 @@ export default class BusquedasController {
           reserva,
           captacionSugerida: {
             canal: canalSimple(dateo.canal) ?? 'FACHADA',
+            telemercadeo_origen_id: dateo.telemercadeoOrigenId ?? null,
             agente: (dateo as any).agente
               ? {
                   id: (dateo as any).agente.id,

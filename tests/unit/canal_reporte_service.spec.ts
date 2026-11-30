@@ -32,7 +32,7 @@ test.group('canal_reporte_service', () => {
       [
         ['FACHADA', 'Fachada', false, false, 0],
         ['REDES', 'Redes Sociales', false, false, 0],
-        ['TELE', 'Call Center', false, false, 2],
+        ['TELE', 'Telemercadeo', false, false, 2],
         ['ASESOR', 'Asesor', false, false, 8],
         ['ASESOR_COMERCIAL', 'Asesor comercial', true, false, 5],
         ['ASESOR_COMERCIAL_CONVENIO', 'de los cuales, por convenio', true, true, 4],
@@ -96,7 +96,7 @@ test.group('canal_reporte_service', () => {
   test('códigos viejos de las pantallas se traducen', ({ assert }) => {
     assert.equal(normalizarCanalReporte('telemercadeo'), 'TELE')
     assert.equal(normalizarCanalReporte('GOOGLE_ADS'), 'GOOGLE_ADS')
-    assert.equal(nombreCanalReporte('TELE'), 'Call Center')
+    assert.equal(nombreCanalReporte('TELE'), 'Telemercadeo')
     assert.equal(nombreCanalReporte('DESCONOCIDO'), 'DESCONOCIDO')
   })
 

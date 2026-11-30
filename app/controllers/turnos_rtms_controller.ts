@@ -41,6 +41,12 @@ import {
   serializarVentana,
   whereTurnoDaVigencia,
 } from '#services/segunda_vez_service'
+import {
+  faltaColumnaOrigenTurno,
+  opcionesTelemercadeoTurno,
+  validarOrigenTele,
+  validarTeleTurno,
+} from '#services/turno_tele_service'
 import { DIAS_VENTANA_PRE_VENCIMIENTO } from '#services/ventana_rtm_service'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { sedeParaEscritura, preferirConfigDeSede } from '#services/sede_scope'
@@ -84,6 +90,12 @@ function bloqueoMesesPorServicio(codigo?: string): number {
   const c = (codigo || '').toUpperCase()
   if (c === 'RTM' || c === 'SOAT') return 12
   return 0
+}
+
+/** 503 cuando falta la migración 1822 (turnos_rtms.telemercadeo_origen_id). */
+const RESPUESTA_FALTA_1822 = {
+  code: 'MIGRACION_PENDIENTE',
+  message: 'Falta aplicar la migración 1822 en la base de datos.',
 }
 
 const normalizeCanal = (v?: string): CanalAtrib | null => {
@@ -493,6 +505,7 @@ export default class TurnosRtmController {
         'servicioCodigo',
         'canal',
         'agenteCaptacionId',
+        'telemercadeoOrigenId',
         'dateoId',
         'clienteTelefono',
         'clienteNombre',
@@ -926,9 +939,17 @@ export default class TurnosRtmController {
 
       let canalAtribucion: CanalAtrib | null = raw.canal ? normalizeCanal(raw.canal) : null
       let agenteCaptacionId: number | null = null
-      if (canalAtribucion === 'ASESOR') {
+      // 🆕 (2026-11-30) Telemercadeo: también guarda el asesor (y el origen,
+      // migración 1822). Asesor y origen obligatorios; se validan más abajo,
+      // después de vincular el dateo (que puede aportarlos). Sin dateo nuevo.
+      if (canalAtribucion === 'ASESOR' || canalAtribucion === 'TELE') {
         agenteCaptacionId = raw.agenteCaptacionId ? Number(raw.agenteCaptacionId) || null : null
       }
+      let teleOrigenId: number | null =
+        canalAtribucion === 'TELE' && raw.telemercadeoOrigenId
+          ? Number(raw.telemercadeoOrigenId) || null
+          : null
+      let canalTelePedido = canalAtribucion === 'TELE'
       // Segunda vez: canal del origen solo para trazabilidad; sin agente ni
       // dateo (no genera comisión). Todo el bloque de dateo de abajo
       // (explícito, fallback, reintento, red de seguridad y auto-dateo por
@@ -936,6 +957,8 @@ export default class TurnosRtmController {
       if (esSV) {
         canalAtribucion = modoSegundaVez!.origen.canalAtribucion ?? null
         agenteCaptacionId = null
+        teleOrigenId = null
+        canalTelePedido = false
       }
 
       // 🆕 Un dateo solo se vincula/hereda/consume si es del MISMO servicio
@@ -1194,6 +1217,25 @@ export default class TurnosRtmController {
         }
       }
 
+      // 🆕 (2026-11-30) Canal Telemercadeo pedido: el dateo vinculado (si hay)
+      // completa asesor y origen; ambos obligatorios y válidos. Sin la
+      // migración 1822 no hay dónde guardar el origen: 503 sin crear nada.
+      if (canalTelePedido) {
+        if (teleOrigenId === null && dateo?.telemercadeoOrigenId) {
+          teleOrigenId = dateo.telemercadeoOrigenId
+        }
+        if (agenteCaptacionId === null && dateo?.agenteId) agenteCaptacionId = dateo.agenteId
+        const resTele = await validarTeleTurno(agenteCaptacionId, teleOrigenId)
+        if (!resTele.ok) {
+          await trx.rollback()
+          return response.status(resTele.status).send(resTele.body)
+        }
+        if (await faltaColumnaOrigenTurno()) {
+          await trx.rollback()
+          return response.status(503).send(RESPUESTA_FALTA_1822)
+        }
+      }
+
       const payload: any = {
         sedeId: sedeTurno,
         funcionarioId: usuarioCreador.id,
@@ -1212,6 +1254,7 @@ export default class TurnosRtmController {
         conductorId,
         canalAtribucion,
         agenteCaptacionId,
+        ...(canalTelePedido ? { telemercadeoOrigenId: teleOrigenId } : {}),
         captacionDateoId: captacionDateoId ?? null,
         dateoObservacion,
         dateoImagenUrl,
@@ -1668,6 +1711,15 @@ export default class TurnosRtmController {
   }
 
   /** Actualizar turno */
+  /**
+   * GET /turnos-rtm/telemercadeo/opciones — selector de Crear/Editar turno con
+   * canal Telemercadeo: asesores de Telemercadeo activos de la sede activa y
+   * orígenes activos, solo id y nombre (turno_tele_service.ts).
+   */
+  public async opcionesTelemercadeo({ response }: HttpContext) {
+    return response.ok(await opcionesTelemercadeoTurno())
+  }
+
   public async update({ params, request, response }: HttpContext) {
     let turno: TurnoRtm | null = null
     try {
@@ -1692,6 +1744,7 @@ export default class TurnosRtmController {
         'conductorTelefono',
         'conductorNombre',
         'asesorDetectadoId',
+        'telemercadeoOrigenId',
       ])
 
       const idNumericoUsuario = Number(raw.usuarioId)
@@ -1772,6 +1825,40 @@ export default class TurnosRtmController {
       let canalAtribucionNext: (CanalAtrib | null) | undefined
       if (raw.canal !== undefined) {
         canalAtribucionNext = normalizeCanal(raw.canal)
+      }
+
+      // 🆕 (2026-11-30) Telemercadeo: asesor y origen obligatorios SOLO si se
+      // cambia el canal a Telemercadeo o se cambia el asesor (un turno viejo
+      // "Call Center" sin asesor ni origen se sigue editando en lo demás).
+      // Cambiar solo el origen exige que sea válido. Segunda vez: no aplica.
+      const numeroOpc = (v: unknown) => (v === null || v === '' ? null : Number(v) || null)
+      const agenteNext =
+        raw.agenteCaptacionId !== undefined
+          ? numeroOpc(raw.agenteCaptacionId)
+          : turno.agenteCaptacionId
+      const origenActual = turno.telemercadeoOrigenId ?? null
+      const origenNext =
+        raw.telemercadeoOrigenId !== undefined ? numeroOpc(raw.telemercadeoOrigenId) : origenActual
+      const canalFinal =
+        canalAtribucionNext !== undefined ? canalAtribucionNext : turno.canalAtribucion
+      const cambiaCanalATele = canalAtribucionNext === 'TELE' && turno.canalAtribucion !== 'TELE'
+      const cambiaAsesor = agenteNext !== (turno.agenteCaptacionId ?? null)
+      const cambiaOrigen = origenNext !== origenActual
+      let guardarOrigenTele = false
+      if (canalFinal === 'TELE' && !esTurnoSegundaVez(turno)) {
+        if (cambiaCanalATele || cambiaAsesor) {
+          const resTele = await validarTeleTurno(agenteNext, origenNext)
+          if (!resTele.ok) return response.status(resTele.status).send(resTele.body)
+          guardarOrigenTele = true
+        } else if (cambiaOrigen) {
+          // Solo cambia el origen: basta con que sea válido (y no vacío).
+          const resOrigen = await validarOrigenTele(origenNext)
+          if (!resOrigen.ok) return response.status(resOrigen.status).send(resOrigen.body)
+          guardarOrigenTele = true
+        }
+        if (guardarOrigenTele && (await faltaColumnaOrigenTurno())) {
+          return response.status(503).send(RESPUESTA_FALTA_1822)
+        }
       }
 
       let medioBDNext: MedioEntero | undefined
@@ -1912,6 +1999,7 @@ export default class TurnosRtmController {
         ...(raw.agenteCaptacionId !== undefined
           ? { agenteCaptacionId: Number(raw.agenteCaptacionId) || null }
           : {}),
+        ...(guardarOrigenTele ? { telemercadeoOrigenId: origenNext } : {}),
         ...(conductorIdNext !== undefined ? { conductorId: conductorIdNext } : {}),
         // ✅ FIX: aplicar nuevo número de turno por servicio si cambió
         ...(turnoNumeroServicioNext !== undefined

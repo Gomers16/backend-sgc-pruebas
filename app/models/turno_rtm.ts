@@ -161,6 +161,10 @@ export default class TurnoRtm extends compose(BaseModel, SedeScoped) {
   })
   declare canalAtribucion: CanalAtribucion | null
 
+  /** 🆕 (migración 1822) Origen de Telemercadeo del turno directo (sin dateo). */
+  @column({ columnName: 'telemercadeo_origen_id' })
+  declare telemercadeoOrigenId: number | null
+
   @column()
   declare estado: EstadoTurno
 

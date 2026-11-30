@@ -7,8 +7,9 @@
 // solo los conteos y tasas. Sin metas, comisiones ni dinero: Telemercadeo no
 // genera comisión.
 //
-// Turnos: cuentan por el dateo (dateo consumido por un turno). Los turnos
-// marcados "Call Center" sin dateo no entran.
+// Turnos: con dateo cuentan por el dateo; sin dateo, los "turnos directos" de
+// Telemercadeo (asesor y origen del turno, migración 1822) suman a turnos.
+// Los turnos viejos "Call Center" sin asesor ni origen no entran.
 
 import { parseRango, resumenTelemercadeo } from '#services/telemercadeo_resumen_service'
 
@@ -17,6 +18,8 @@ export interface ConteosTele {
   dateos: number
   exitosos: number
   turnos: number
+  /** De `turnos`, los turnos directos (canal TELE sin dateo, con asesor y origen). */
+  turnos_directos: number
   tasa_dateo: number | null
   tasa_exito_sobre_dateos: number | null
   tasa_exito_sobre_gestiones: number | null
@@ -44,6 +47,7 @@ const conteos = (c: any): ConteosTele => ({
   dateos: Number(c?.dateos ?? 0),
   exitosos: Number(c?.exitosos ?? 0),
   turnos: Number(c?.turnos ?? 0),
+  turnos_directos: Number(c?.turnos_directos ?? 0),
   tasa_dateo: c?.tasa_dateo ?? null,
   tasa_exito_sobre_dateos: c?.tasa_exito_sobre_dateos ?? null,
   tasa_exito_sobre_gestiones: c?.tasa_exito_sobre_gestiones ?? null,

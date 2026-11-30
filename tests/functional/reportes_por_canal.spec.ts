@@ -326,7 +326,7 @@ test.group('Reportes por canal (¿Cómo se enteró de nosotros?)', (group) => {
   const NOMBRES = [
     'Fachada',
     'Redes Sociales',
-    'Call Center',
+    'Telemercadeo',
     'Asesor',
     'Asesor comercial',
     'de los cuales, por convenio',

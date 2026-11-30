@@ -17,6 +17,13 @@
 // Dateos directos: los TELE con origen SIN gestión (los registra gerencia a
 // nombre del asesor, o nacen de un ticket) suman dateos/exitosos/turnos —no contactos— por la fecha del dateo.
 //
+// Turnos directos (🆕 2026-11-30, migración 1822): turno con canal TELE creado
+// en Crear turno SIN dateo, con asesor y origen propios. Suman solo a
+// "turnos" (y a turnos_directos) por la fecha del turno, el asesor y el origen
+// del turno; no a contactos ni a dateos, ni a "por medio" (no hubo medio de
+// contacto). Un turno con dateo vinculado (captacion_dateo_id o consumido por
+// un dateo) cuenta por el dateo: nunca dos veces. Sin la migración, 0.
+//
 // Meta del periodo = suma de las metas de cada mes tocado; si a algún mes le
 // falta la meta de esa métrica, la meta queda en null (sin semáforo, nunca 0%).
 // Semáforo por ritmo: el avance se compara contra la meta prorrateada a los
@@ -29,6 +36,7 @@ import { mesesEnRango } from '#services/meta_asesor_service'
 import { calcularPct, calcularSemaforo, type SemaforoColor } from '#services/semaforo_service'
 import { TIPO_AGENTE_TELE, ZONA_TELE } from '#services/telemercadeo_gestion_service'
 import { columnaOrigenDateo } from '#services/telemercadeo_origen_service'
+import { columnaOrigenTurno } from '#services/turno_tele_service'
 
 /** Etiqueta de cada medio de contacto (Excel de Control y Súper Informe). */
 export const MEDIO_LABEL: Record<string, string> = {
@@ -124,6 +132,8 @@ interface Conteos {
   dateos: number
   exitosos: number
   turnos: number
+  /** De `turnos`, cuántos son turnos directos (sin dateo). */
+  turnos_directos: number
 }
 
 const SUMAS = `COUNT(*) AS gestiones,
@@ -136,6 +146,7 @@ const aConteos = (r: any): Conteos => ({
   dateos: Number(r?.dateos ?? 0),
   exitosos: Number(r?.exitosos ?? 0),
   turnos: Number(r?.turnos ?? 0),
+  turnos_directos: Number(r?.turnos_directos ?? 0),
 })
 
 function base(r: Rango, agenteId: number | null) {
@@ -154,6 +165,7 @@ const sumar = (a: Conteos, b: Conteos): Conteos => ({
   dateos: a.dateos + b.dateos,
   exitosos: a.exitosos + b.exitosos,
   turnos: a.turnos + b.turnos,
+  turnos_directos: a.turnos_directos + b.turnos_directos,
 })
 
 /** Dateos directos del rango, agrupados por `col` (vacío sin la migración 1820). */
@@ -188,6 +200,42 @@ async function directosPor(
 
 const totalDe = (m: Map<number, Conteos>) => [...m.values()].reduce(sumar, aConteos(null))
 
+/**
+ * Turnos directos del rango (canal TELE, sin dateo, con asesor y origen),
+ * agrupados por `col`. Vacío sin la migración 1822.
+ */
+async function turnosDirectosPor(
+  r: Rango,
+  agenteId: number | null,
+  col: 't.agente_captacion_id' | 't.telemercadeo_origen_id'
+): Promise<Map<number, Conteos>> {
+  if (!(await columnaOrigenTurno())) return new Map()
+  // sede: aplicarSede abajo
+  const q = Database.from('turnos_rtms as t')
+    .where('t.canal_atribucion', 'TELE')
+    .whereNull('t.captacion_dateo_id')
+    .whereNotNull('t.telemercadeo_origen_id')
+    .whereNotNull('t.agente_captacion_id')
+    .whereNotIn('t.estado', ['cancelado', 'inactivo'])
+    .where('t.es_segunda_vez', 0)
+    .whereNotExists((s) =>
+      // sede: dateo ligado por FK al turno ya filtrado por sede
+      s.from('captacion_dateos as dx').whereColumn('dx.consumido_turno_id', 't.id')
+    )
+    .where('t.fecha', '>=', r.desde)
+    .where('t.fecha', '<=', r.hasta)
+  if (agenteId !== null) q.where('t.agente_captacion_id', agenteId)
+  aplicarSede(q, 't.sede_id')
+  const filas = await q
+    .groupBy(col)
+    .select(`${col} as k`)
+    .select(
+      Database.raw(`0 AS gestiones, 0 AS dateos, 0 AS exitosos,
+      COUNT(*) AS turnos, COUNT(*) AS turnos_directos`)
+    )
+  return new Map(filas.map((x: any) => [Number(x.k), aConteos(x)]))
+}
+
 /** Conteos por origen: contactos por el de la gestión, dateos por el del dateo. */
 async function conteosPorOrigen(r: Rango, agenteId: number | null) {
   const colDateo = (await columnaOrigenDateo())
@@ -207,12 +255,18 @@ async function conteosPorOrigen(r: Rango, agenteId: number | null) {
         SUM(d.consumido_turno_id IS NOT NULL) AS turnos`)
     )
   const directos = await directosPor(r, agenteId, 'd.telemercadeo_origen_id')
+  const turnosDirectos = await turnosDirectosPor(r, agenteId, 't.telemercadeo_origen_id')
   const origenes = await Database.from('telemercadeo_origenes')
     .orderBy('orden')
     .select('id', 'codigo', 'nombre')
   return origenes.map((o: any) => {
     const de = (filas: any[]) => aConteos(filas.find((x) => Number(x.k) === Number(o.id)))
-    const c = sumar(sumar(de(contactos), de(dateos)), directos.get(Number(o.id)) ?? aConteos(null))
+    const c = [
+      de(contactos),
+      de(dateos),
+      directos.get(Number(o.id)) ?? aConteos(null),
+      turnosDirectos.get(Number(o.id)) ?? aConteos(null),
+    ].reduce(sumar)
     return { origen_id: Number(o.id), codigo: o.codigo, nombre: o.nombre, ...embudo(c) }
   })
 }
@@ -282,6 +336,7 @@ export async function resumenTelemercadeo(r: Rango, agenteId: number | null) {
     .count('* as gestiones')
   const porOrigen = await conteosPorOrigen(r, agenteId)
   const directos = await directosPor(r, agenteId, 'd.agente_id')
+  const turnosDirectos = await turnosDirectosPor(r, agenteId, 't.agente_captacion_id')
 
   const porAgente = await base(r, agenteId)
     .groupBy('g.agente_id')
@@ -290,7 +345,7 @@ export async function resumenTelemercadeo(r: Rango, agenteId: number | null) {
   const conteoPorAgente = new Map<number, Conteos>(
     porAgente.map((x: any) => [Number(x.agente_id), aConteos(x)])
   )
-  for (const [id, c] of directos) {
+  for (const [id, c] of [...directos, ...turnosDirectos]) {
     conteoPorAgente.set(id, sumar(conteoPorAgente.get(id) ?? aConteos(null), c))
   }
 
@@ -328,7 +383,7 @@ export async function resumenTelemercadeo(r: Rango, agenteId: number | null) {
 
   return {
     rango: { desde: r.desde, hasta: r.hasta, fraccion_transcurrida: fraccion },
-    totales: embudo(sumar(aConteos(tot), totalDe(directos))),
+    totales: embudo([aConteos(tot), totalDe(directos), totalDe(turnosDirectos)].reduce(sumar)),
     por_medio: porMedio.map((x: any) => ({ medio: x.medio, ...embudo(aConteos(x)) })),
     por_resultado: porResultado.map((x: any) => ({
       resultado: x.resultado,
@@ -344,7 +399,8 @@ export async function miResumen(agenteId: number, mes: number, anio: number) {
   const r = rangoDeMes(mes, anio)
   const [tot] = await base(r, agenteId).select(Database.raw(SUMAS))
   const directos = await directosPor(r, agenteId, 'd.agente_id')
-  const c = sumar(aConteos(tot), totalDe(directos))
+  const turnosDirectos = await turnosDirectosPor(r, agenteId, 't.agente_captacion_id')
+  const c = [aConteos(tot), totalDe(directos), totalDe(turnosDirectos)].reduce(sumar)
   const metas = await metasPeriodo([agenteId], r)
   const fraccion = fraccionTranscurrida(r)
   const m = metasDeAsesor(c, metas.get(agenteId), fraccion)

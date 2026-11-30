@@ -6,7 +6,7 @@ import { proyectarSeccionTelemercadeo } from '#services/super_informe_telemercad
 // Control (sin BD). Los números se copian tal cual; las metas no salen.
 
 const conteos = (gestiones: number, dateos: number, exitosos: number, turnos: number) =>
-  embudo({ gestiones, dateos, exitosos, turnos })
+  embudo({ gestiones, dateos, exitosos, turnos, turnos_directos: 0 })
 
 const metaFalsa = { meta: 10, avance: 1, faltante: 9, pct: 10, pct_ritmo: 10, semaforo: 'ROJO' }
 

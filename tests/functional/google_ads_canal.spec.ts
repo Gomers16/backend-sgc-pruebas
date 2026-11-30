@@ -5,6 +5,7 @@ import Database from '@adonisjs/lucid/services/db'
 import Usuario from '#models/usuario'
 import TurnoRtm from '#models/turno_rtm'
 import CaptacionDateo from '#models/captacion_dateo'
+import AgenteCaptacion from '#models/agente_captacion'
 
 // "Google ADS" como canal/medio propio (igual que Redes: sin asesor). Por
 // HTTP: crear, crear tras buscar la placa (sugerencia distinta), editar sin
@@ -36,6 +37,8 @@ test.group('Google ADS · canal de captación', (group) => {
 
   let admin: Usuario
   let token = ''
+  let teleAgente: AgenteCaptacion
+  let teleOrigenId = 0
   let numero = 0
 
   const ahora = () => DateTime.now().setZone(ZONA)
@@ -70,6 +73,15 @@ test.group('Google ADS · canal de captación', (group) => {
     } as any)
     const tokenObj = await Usuario.accessTokens.create(admin)
     token = tokenObj.value!.release()
+    // 🆕 (2026-11-30) Un turno TELE exige asesor de Telemercadeo y origen.
+    teleAgente = await AgenteCaptacion.create({
+      sedeId: SEDE_ID,
+      tipo: 'ASESOR_TELEMERCADEO',
+      nombre: `TEST GOOGLE ADS TELE ${Date.now()}`,
+      activo: true,
+    } as any)
+    const origen = await Database.from('telemercadeo_origenes').where('activo', true).first()
+    teleOrigenId = Number(origen.id)
   })
 
   group.teardown(async () => {
@@ -80,6 +92,7 @@ test.group('Google ADS · canal de captación', (group) => {
       `DELETE FROM turnos_rtms WHERE placa IN (${marks}) ORDER BY es_segunda_vez DESC, id DESC`,
       placas
     )
+    if (teleAgente) await teleAgente.delete()
     if (admin) await admin.delete()
   })
 
@@ -184,7 +197,12 @@ test.group('Google ADS · canal de captación', (group) => {
       { placa: P.ASESOR, canal: 'ASESOR', medio: 'Asesor Comercial' },
     ]
     for (const c of casos) {
-      const res = await crearTurnoHttp(client, c.placa, { canal: c.canal })
+      // TELE: asesor de Telemercadeo y origen obligatorios (turno directo, 2026-11-30).
+      const extra =
+        c.canal === 'TELE'
+          ? { agenteCaptacionId: teleAgente.id, telemercadeoOrigenId: teleOrigenId }
+          : {}
+      const res = await crearTurnoHttp(client, c.placa, { canal: c.canal, ...extra })
       res.assertStatus(201)
       const t = await TurnoRtm.query().where('placa', c.placa).firstOrFail()
       assert.equal(t.canalAtribucion, c.canal, c.placa)
