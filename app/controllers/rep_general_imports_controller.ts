@@ -12,6 +12,8 @@ import Vehiculo from '#models/vehiculo'
 import Conductor from '#models/conductor'
 import TurnoRtm from '#models/turno_rtm'
 import Comision from '#models/comision'
+import CaptacionDateo from '#models/captacion_dateo'
+import { dateoSinComision, logComisionTeleOmitida } from '#services/comision_tele_service'
 import { evaluarContinuidad, type EstadoContinuidad } from '#services/continuidad_service'
 import { debeRespetarSinComision } from '#services/reserva_dateo_service'
 import { convenioSinComisionPorDescuento } from '#services/comision_calculo_service'
@@ -1195,6 +1197,14 @@ export default class RepGeneralImportController {
     rec: RecurrenciaResult,
     tipoVehiculo: string | null
   ): Promise<void> {
+    // 🆕 (2026-11-30) Telemercadeo no genera comisión: no se recalcula (ni
+    // una comisión vieja de un dateo TELE sube de $0 a la tarifa).
+    const dateoTele = await CaptacionDateo.query().where('id', dateoId).preload('agente').first()
+    if (dateoSinComision(dateoTele)) {
+      logComisionTeleOmitida('Rep General', dateoId, 'reclasificación sin recálculo')
+      return
+    }
+
     const comision = await Comision.query()
       .where('captacion_dateo_id', dateoId)
       .where('estado', 'PENDIENTE')

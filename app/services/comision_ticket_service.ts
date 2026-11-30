@@ -23,6 +23,7 @@ import type FacturacionTicket from '#models/facturacion_ticket'
 import type { AccionComisionEdicion } from '#models/facturacion_descuento_edicion'
 import { debeRespetarSinComision } from '#services/reserva_dateo_service'
 import { evaluarContinuidad } from '#services/continuidad_service'
+import { dateoSinComision, logComisionTeleOmitida } from '#services/comision_tele_service'
 import {
   calcularComision,
   decidirCasoComision,
@@ -935,6 +936,18 @@ export async function planearRecalculoComision(
   }
   const { comision, turno, dateoId } = await comisionDelTicket(ticket, trx)
   if (!dateoId) return sinRecalcular('SIN_COMISION', null)
+
+  // 🆕 (2026-11-30) Dateo de Telemercadeo: sin comisión, ni estimado ni
+  // recálculo. dateoId se conserva: el snapshot de caja del dateo sí se
+  // actualiza (no es comisión).
+  const dateoTele = await CaptacionDateo.query(trx ? { client: trx } : undefined)
+    .where('id', dateoId)
+    .preload('agente')
+    .first()
+  if (dateoSinComision(dateoTele)) {
+    logComisionTeleOmitida('edición de factura', dateoId, `ticket ${ticket.id}`)
+    return sinRecalcular('SIN_COMISION', null, null, { dateoId })
+  }
 
   if (!comision) {
     // Facturación sin comisión todavía: lo que pagaría, como estimado.

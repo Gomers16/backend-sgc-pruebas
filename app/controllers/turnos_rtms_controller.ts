@@ -1295,8 +1295,15 @@ export default class TurnosRtmController {
           } else {
             const asesor = await AgenteCaptacion.find(asesorDetectadoPorTelefono)
             if (asesor) {
+              // 🆕 (2026-11-30) Asesor de Telemercadeo → canal TELE (sin
+              // comisión). Sin origen: no suma en las estadísticas de
+              // Telemercadeo (deuda conocida, ver mapa).
               const canal =
-                (asesor as any).tipo === 'ASESOR_CONVENIO' ? 'ASESOR_CONVENIO' : 'ASESOR_COMERCIAL'
+                (asesor as any).tipo === 'ASESOR_TELEMERCADEO'
+                  ? 'TELE'
+                  : (asesor as any).tipo === 'ASESOR_CONVENIO'
+                    ? 'ASESOR_CONVENIO'
+                    : 'ASESOR_COMERCIAL'
 
               let convenioId: number | null = null
               if ((asesor as any).tipo === 'ASESOR_CONVENIO') {

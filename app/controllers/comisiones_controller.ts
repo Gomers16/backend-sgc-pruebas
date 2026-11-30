@@ -876,6 +876,34 @@ export default class ComisionesController {
       'descuento_id',
       'dateo_observacion',
     ])
+
+    // 🆕 (2026-11-30) Telemercadeo no genera comisión: misma regla que
+    // store(). Ni pasar la comisión a un asesor de Telemercadeo ni editar la
+    // de un dateo de Telemercadeo (canal TELE o agente de Telemercadeo).
+    {
+      const { default: CaptacionDateo } = await import('#models/captacion_dateo')
+      const dateoDeComision = comision.captacionDateoId
+        ? await CaptacionDateo.query()
+            .where('id', comision.captacionDateoId)
+            .preload('agente')
+            .first()
+        : null
+      const asesorDestino = payload.asesor_id
+        ? await AgenteCaptacion.find(Number(payload.asesor_id))
+        : null
+      if (dateoSinComision(dateoDeComision) || asesorDestino?.tipo === 'ASESOR_TELEMERCADEO') {
+        logComisionTeleOmitida(
+          'edición de comisión',
+          dateoDeComision?.id ?? 0,
+          `comisión ${comision.id}`
+        )
+        return response.conflict({
+          code: CODIGO_TELE_SIN_COMISION,
+          message: 'Los dateos de Telemercadeo no generan comisión.',
+        })
+      }
+    }
+
     // 🆕 No pisar el $0 que decidió un ticket "sin comisión" sin confirmación.
     const montosNuevos = {
       montoAsesor:
@@ -1402,7 +1430,10 @@ export default class ComisionesController {
       // Telemercadeo no genera comisión: ni con el dateo TELE del turno (esta
       // ruta le cambiaría el canal) ni a nombre de un asesor de Telemercadeo.
       const dateoDelTurno = captacionDateoId
-        ? await CaptacionDateo.find(captacionDateoId, { client: trx })
+        ? await CaptacionDateo.query({ client: trx })
+            .where('id', captacionDateoId)
+            .preload('agente')
+            .first()
         : null
       const asesorPedido = payload.asesor_id
         ? await AgenteCaptacion.find(Number(payload.asesor_id), { client: trx })

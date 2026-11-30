@@ -49,6 +49,7 @@ import {
   resumenTelemercadeo,
   type Rango,
 } from '#services/telemercadeo_resumen_service'
+import { esRolLibre } from '#services/telemercadeo_origen_service'
 
 const PER_PAGE_DEFAULT = 25
 const PER_PAGE_MAX = 100
@@ -139,6 +140,14 @@ export default class TelemercadeoController {
 
     // El límite de seguimientos que se muestra es el del asesor que consulta.
     const agente = auth.user ? await agenteTelemercadeoDeUsuario(auth.user.id) : null
+    // 🆕 (2026-11-30) Un COMERCIAL sin agente de Telemercadeo no ve la cola
+    // (mismo 403 que miResumen). SUPER_ADMIN y GERENCIA entran como antes.
+    if (!agente && auth.user && !(await esRolLibre(auth.user))) {
+      return response.forbidden({
+        code: 'NO_ES_ASESOR_TELEMERCADEO',
+        message: 'Tu usuario no tiene un agente de Telemercadeo asociado.',
+      })
+    }
 
     return response.ok(
       await obtenerColaTelemercadeo({

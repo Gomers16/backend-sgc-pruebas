@@ -22,6 +22,9 @@ export const CANALES_DATEO = [
 ] as const
 export type CanalDateoDb = (typeof CANALES_DATEO)[number]
 
+/** Tipo de agente de Telemercadeo (mismo valor que TIPO_AGENTE_TELE). */
+const TIPO_AGENTE_TELEMERCADEO = 'ASESOR_TELEMERCADEO'
+
 export interface EntradaIntentoDateo {
   agenteId: number | null
   /** 'ASESOR' (default) se resuelve a ASESOR_COMERCIAL/ASESOR_CONVENIO según el agente. */
@@ -125,6 +128,12 @@ export async function resolverIntentoDateo(e: EntradaIntentoDateo): Promise<Resu
   } else {
     return falla(400, 'canal inválido')
   }
+
+  // 🆕 (2026-11-30) Un agente de Telemercadeo siempre datea por canal TELE,
+  // pida el canal que pida (antes "ASESOR" lo dejaba en ASESOR_COMERCIAL y
+  // generaba comisión). La regla de origen la aplica quien llama.
+  if (agenteId !== null && !agente) agente = await AgenteCaptacion.find(agenteId)
+  if ((agente?.tipo || '').toUpperCase() === TIPO_AGENTE_TELEMERCADEO) canal = 'TELE'
 
   let convenioId = e.convenioId
   let convenio: Convenio | null = null

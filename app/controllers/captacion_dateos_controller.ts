@@ -52,8 +52,19 @@ import {
 } from '#services/telemercadeo_gestion_service'
 import { dateoSinComision, logComisionTeleOmitida } from '#services/comision_tele_service'
 import {
+  CODIGO_DATEO_TELE_NO_BORRABLE,
+  CODIGO_TELE_DATEO_NO_EDITABLE,
+  cambiosProtegidosTele,
+  esDateoTelemercadeo,
+  gestionDelDateo,
+  gestionIdDelDateo,
+  gestionesPorDateo,
+  origenesTelePorId,
+} from '#services/dateo_tele_service'
+import {
   agenteTeleFijo,
   atributosOrigen,
+  columnaOrigenDateo,
   esRolLibre,
   resolverOrigenDateo,
 } from '#services/telemercadeo_origen_service'
@@ -121,6 +132,8 @@ function toSnake(row: any) {
     imagen_subida_por: row.imagenSubidaPor ?? null,
     consumido_turno_id: row.consumidoTurnoId ?? null,
     consumido_at: row.consumidoAt ?? null,
+    // 🆕 (2026-11-30) origen de Telemercadeo (migración 1820)
+    telemercadeo_origen_id: row.telemercadeoOrigenId ?? null,
     // 🆕
     descuento_id: row.descuentoId ?? null,
     // 🆕 Descuento real aplicado en caja (snapshot, independiente del pre-marcado)
@@ -753,6 +766,12 @@ export default class CaptacionDateosController {
     if (agenteId !== null) q.andWhere('agente_id', agenteId)
     if (convenioId !== null) q.andWhere('convenio_id', convenioId)
 
+    // 🆕 (2026-11-30) Filtro por origen de Telemercadeo (sin la migración 1820 no hay columna: se ignora).
+    const origenTeleId = readOptionalNumber(request.input('telemercadeo_origen_id') as unknown)
+    if (origenTeleId !== null && (await columnaOrigenDateo())) {
+      q.andWhere('telemercadeo_origen_id', origenTeleId)
+    }
+
     if (resultado && (RESULTADOS as readonly string[]).includes(resultado)) {
       q.andWhere('resultado', resultado)
     } else {
@@ -844,6 +863,15 @@ export default class CaptacionDateosController {
       data.map((r: any) => r.consumido_turno_id)
     )
 
+    // 🆕 (2026-11-30) Telemercadeo: origen (nombre), gestión y si el dateo es
+    // de Telemercadeo (canal TELE, agente de Telemercadeo o con gestión). En lote.
+    const gestionPorDateo = await gestionesPorDateo(data.map((r: any) => Number(r.id)))
+    const origenesPorId = await origenesTelePorId(
+      data
+        .map((r: any) => r.telemercadeo_origen_id)
+        .filter((v: unknown) => v !== null && v !== undefined)
+    )
+
     const dataConDescuentoCaja = data.map((row: any) => ({
       ...row,
       descuento_caja_monto: row.descuento_caja_id
@@ -852,6 +880,14 @@ export default class CaptacionDateosController {
       consecutivo_descuento: row.consumido_turno_id
         ? (consecutivoPorTurno.get(Number(row.consumido_turno_id)) ?? null)
         : null,
+      telemercadeo_origen: row.telemercadeo_origen_id
+        ? (origenesPorId.get(Number(row.telemercadeo_origen_id)) ?? null)
+        : null,
+      gestion_id: gestionPorDateo.get(Number(row.id)) ?? null,
+      es_telemercadeo:
+        row.canal === 'TELE' ||
+        String(row.agente?.tipo ?? '').toUpperCase() === 'ASESOR_TELEMERCADEO' ||
+        gestionPorDateo.has(Number(row.id)),
     }))
 
     return {
@@ -939,6 +975,12 @@ export default class CaptacionDateosController {
         )
       : null
 
+    // 🆕 (2026-11-30) Trazabilidad de Telemercadeo: origen con nombre, gestión
+    // (fecha, usuario, medio, número en el ciclo) y ciclo (motivo de cierre).
+    const gestion = await gestionDelDateo(item.id)
+    const origenes = await origenesTelePorId([item.telemercadeoOrigenId])
+    const esTelemercadeo = dateoSinComision(item) || gestion !== null
+
     const reserva = await buildReserva(item)
     return {
       ...conBloqueoReal(toSnake(out), reserva),
@@ -946,6 +988,11 @@ export default class CaptacionDateosController {
       reserva,
       turnoInfo,
       documentosInformativos,
+      es_telemercadeo: esTelemercadeo,
+      telemercadeo_origen: item.telemercadeoOrigenId
+        ? (origenes.get(Number(item.telemercadeoOrigenId)) ?? null)
+        : null,
+      gestion,
     }
   }
   /**
@@ -1048,6 +1095,15 @@ export default class CaptacionDateosController {
       })
     }
     const intento = resIntento.intento
+    // 🆕 (2026-11-30) Agente de Telemercadeo con otro canal pedido: el
+    // intento ya salió TELE. SUPER_ADMIN/GERENCIA aplican la regla de origen
+    // de un dateo TELE (ORIGEN_REQUERIDO); el comercial sigue sin origen.
+    if (intento.canal === 'TELE' && !esDateoTele && (await esRolLibre(auth.user!))) {
+      const resOrigen = await resolverOrigenDateo(request.input('telemercadeo_origen_id'), null)
+      if (!resOrigen.ok) return response.status(resOrigen.status).send(resOrigen.body)
+      origenTeleId = resOrigen.origenId
+      atributosOrigenTele = await atributosOrigen(origenTeleId, null)
+    }
     const agenteId = intento.agenteId
     const canal: CanalDb = intento.canal
     const convenioId = intento.convenioId
@@ -1146,7 +1202,7 @@ export default class CaptacionDateosController {
           es_avance: esAvance,
           comprobante_avance_url: comprobanteAvanceUrl,
           telefono,
-          ...(esDateoTele ? { telemercadeo_origen_id: origenTeleId } : {}),
+          ...(esDateoTele || origenTeleId !== null ? { telemercadeo_origen_id: origenTeleId } : {}),
         },
       })
     }
@@ -1449,6 +1505,27 @@ export default class CaptacionDateosController {
     const item = await CaptacionDateo.find(params.id)
     if (!item) return response.notFound({ message: 'Dateo no encontrado' })
 
+    // 🆕 Dateo de Telemercadeo (canal TELE, agente de Telemercadeo o con
+    // gestión): canal, agente, convenio, descuento y avance no cambian. El
+    // resto (observación, resultado, evidencia…) sigue igual.
+    if (await esDateoTelemercadeo(item)) {
+      const cambios = cambiosProtegidosTele(item, {
+        canal: request.input('canal'),
+        agente_id: request.input('agente_id') ?? request.input('agenteId'),
+        convenio_id: request.input('convenio_id'),
+        descuento_id: request.input('descuento_id'),
+        es_avance: request.input('es_avance') ?? request.input('esAvance'),
+      })
+      if (cambios.length) {
+        return response.conflict({
+          code: CODIGO_TELE_DATEO_NO_EDITABLE,
+          message:
+            'Un dateo de Telemercadeo no cambia de canal, agente, convenio, descuento ni avance.',
+          campos: cambios,
+        })
+      }
+    }
+
     const placa = request.input('placa') as string | undefined
     const telefono = request.input('telefono') as string | undefined
     const canalRaw = request.input('canal') as string | undefined
@@ -1675,6 +1752,10 @@ export default class CaptacionDateosController {
     try {
       item.useTransaction(trx)
       await item.save()
+
+      // El agente puede haber cambiado en esta edición: dateoSinComision lo
+      // necesita vigente (un agente de Telemercadeo no genera comisión).
+      if (item.agenteId) await item.load('agente')
 
       // Generar comisión PENDIENTE si el dateo quedó EXITOSO y no existe ya una.
       //
@@ -1905,6 +1986,19 @@ export default class CaptacionDateosController {
   public async destroy({ params, response }: HttpContext) {
     const item = await CaptacionDateo.find(params.id)
     if (!item) return response.notFound({ message: 'Dateo no encontrado' })
+    // 🆕 Dateo de Telemercadeo con gestión o turno: no se borra (dejaría la
+    // gestión DATEADO sin dateo y re-dateable). Los demás dateos, igual que antes.
+    if (await esDateoTelemercadeo(item)) {
+      const gestionId = await gestionIdDelDateo(item.id)
+      if (gestionId !== null || item.consumidoTurnoId !== null) {
+        return response.conflict({
+          code: CODIGO_DATEO_TELE_NO_BORRABLE,
+          message: 'Un dateo de Telemercadeo con gestión o turno vinculado no se puede borrar.',
+          gestion_id: gestionId,
+          turno_id: item.consumidoTurnoId,
+        })
+      }
+    }
     await item.delete()
     return response.noContent()
   }
