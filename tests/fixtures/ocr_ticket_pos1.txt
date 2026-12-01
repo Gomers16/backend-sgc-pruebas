@@ -1,0 +1,34 @@
+        IVA REGIMEN COMUN
+AV CL 6 16 80 TEL 2829818 - 3125876500
+         www.activautos.com
+   servicioalcliente@activautos.com
+
+TIQUETE POS No           FV POS1 - 10525
+FECHA 01/12/2026         HORA  08:54:59 AM
+NIT: 222222222222
+CLIENTE: CLIENTES MOSTRADOR
+DIR: AV CALLE 6 16-80
+TEL: 3125876500
+VEND: VENDEDOR PRUEBA UNO
+PLACA:  ABC123
+PIN: 1796130000000000001
+MARCA: CHEVROLET OPTRA
+RECAUDO SUPERGIROS: CR-265-17
+-----------------------------------------
+   DESCRIPCION     %IVA PRECIO VR TOTAL
+-----------------------------------------
+ANSV SEG.VIAL(TERCE 0,0% 9.700       9.700
+SICOV  CI2(TERCERO) 0,0% 35.492     35.492
+RTMy EC VH LIVIANOS 19,0 233.243   233.243
+RUNT DERECHOS(TERCE 0,0% 5.600       5.600
+SUPERGIROS(TERCERO) 0,0% 10.345     10.345
+
+SUBTOTAL                          294.380
+IVA                                44.316
+RTE IVA                                 0
+RTE FUENTE                              0
+RTE ICA                                 0
+TOTAL FACTURA                     338.696
+-----------------------------------------
+        DETALLE DEL PAGO:
+EFECTIVO : 338.696

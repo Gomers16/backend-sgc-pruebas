@@ -1,0 +1,32 @@
+=========================================
+   TV 1 SUR #18/14/16/20 TEL: 2596465
+         www.activautos.com
+      cdaterminal@activautos.com
+
+TIQUETE POS No              FV FE - 12174
+FECHA 01/12/2026         HORA  08:56:11 AM
+NIT: 222.222.222.222
+CLIENTE: CONSUMIDOR FINAL
+DIR: TV 1 SUR Nro.18-14 16/20 centro
+TEL: 2.596.465
+VEND: VENDEDOR PRUEBA DOS
+PLACA: ABC124
+PIN: 17961300000000000002 T10
+MARCA: KIA NEW SPORTAGE LX
+RECAUDO SUPERGIROS: CTO SUPERGIROS
+-----------------------------------------
+   DESCRIPCION     %IVA PRECIO VR TOTAL
+ANSV SEG.VIAL(TERCE 0,0% 9.700       9.700
+RTMyEC VH LIVIANOS 19,0% 233.683   233.683
+RUNT DERECHOS(TERCE 0,0% 5.600       5.600
+SICOV  CI2(TERCERO) 0,0% 35.492     35.492
+SUPERGIROS(TERCERO) 0,0% 10.345     10.345
+
+SUBTOTAL                          294.820
+IVA                                44.400
+RTE IVA                                 0
+RTE FUENTE                              0
+RTE ICA                                 0
+TOTAL FACTURA                     339.220
+        DETALLE DEL PAGO:
+T DEBITO : 339.220
