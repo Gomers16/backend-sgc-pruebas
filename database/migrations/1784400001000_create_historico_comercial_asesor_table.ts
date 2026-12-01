@@ -14,7 +14,7 @@ export default class HistoricoComercialAsesors extends BaseSchema {
   protected tableName = 'historico_comercial_asesor'
 
   public async up() {
-    await this.schema.createTable(this.tableName, (table) => {
+    this.schema.createTable(this.tableName, (table) => {
       table.increments('id')
 
       table

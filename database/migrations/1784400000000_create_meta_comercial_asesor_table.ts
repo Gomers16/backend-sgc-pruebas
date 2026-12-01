@@ -5,7 +5,7 @@ export default class MetaComercialAsesors extends BaseSchema {
   protected tableName = 'meta_comercial_asesor'
 
   public async up() {
-    await this.schema.createTable(this.tableName, (table) => {
+    this.schema.createTable(this.tableName, (table) => {
       table.increments('id')
 
       table

@@ -5,7 +5,7 @@ export default class HistoricoComercialVehiculoMensuals extends BaseSchema {
   protected tableName = 'historico_comercial_vehiculo_mensual'
 
   public async up() {
-    await this.schema.createTable(this.tableName, (table) => {
+    this.schema.createTable(this.tableName, (table) => {
       table.increments('id')
 
       table
