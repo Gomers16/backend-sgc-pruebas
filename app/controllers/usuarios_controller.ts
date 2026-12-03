@@ -16,6 +16,7 @@ import AgenteCaptacion from '#models/agente_captacion'
 import Convenio from '#models/convenio'
 import { normalizarId, validarGestionUsuario } from '#services/usuario_permisos_service'
 import { aplicarSede } from '#services/sede_scope'
+import { agenteDeUsuario, alinearSedeDeAgente } from '#services/agente_usuario_service'
 
 /** Campos a seleccionar cuando se precarga el usuario actor */
 const USER_SELECT = ['id', 'nombres', 'apellidos', 'correo'] as const
@@ -145,12 +146,13 @@ export default class UsuariosController {
       // 🛡️ PROTECCIÓN MEJORADA: Buscar agente existente por usuarioId O por agenteId
       let agenteExistente: AgenteCaptacion | null = null
 
-      // Opción 1: Buscar por usuarioId (debería estar siempre)
-      agenteExistente = await AgenteCaptacion.query().where('usuario_id', user.id).first()
+      // Opción 1: Buscar por usuarioId (debería estar siempre). Sin filtro de
+      // sede: el agente puede estar en otra sede que la de la sesión.
+      agenteExistente = await agenteDeUsuario(user.id)
 
       // Opción 2: Si tiene agenteId pero no encontramos por usuarioId (datos inconsistentes)
       if (!agenteExistente && user.agenteId) {
-        agenteExistente = await AgenteCaptacion.find(user.agenteId)
+        agenteExistente = await AgenteCaptacion.querySinSede().where('id', user.agenteId).first()
       }
 
       // Opción 3: Buscar por nombre exacto — evita crear duplicados cuando ya existe
@@ -209,15 +211,13 @@ export default class UsuariosController {
       const nombreCompleto = `${user.nombres} ${user.apellidos}`.trim()
       const telefono = user.celularPersonal ? String(user.celularPersonal).replace(/\D/g, '') : null
 
-      const agente = await AgenteCaptacion.updateOrCreate(
-        { usuarioId: user.id },
-        {
-          tipo,
-          nombre: nombreCompleto,
-          telefono,
-          activo: user.estado === 'activo',
-        }
-      )
+      // Sin updateOrCreate: su búsqueda filtra por la sede de la sesión.
+      const datos = { tipo, nombre: nombreCompleto, telefono, activo: user.estado === 'activo' }
+      const agente = agenteExistente
+        ? await agenteExistente
+            .merge({ ...datos, usuarioId: agenteExistente.usuarioId ?? user.id })
+            .save()
+        : await AgenteCaptacion.create({ usuarioId: user.id, ...datos })
 
       // 🔥 Si es ASESOR_CONVENIO, actualizar el convenio asociado
       if (agente.tipo === 'ASESOR_CONVENIO') {
@@ -428,6 +428,7 @@ export default class UsuariosController {
 
       // ✅ Usar el método de sincronización
       await this.syncAgenteConUsuario(user)
+      await alinearSedeDeAgente(user.id, user.sedeId)
 
       await user.load((loader) => preloadUsuarioCompleto(loader))
 
@@ -493,6 +494,7 @@ export default class UsuariosController {
 
       // ✅ Usar el método de sincronización con protección
       await this.syncAgenteConUsuario(user)
+      await alinearSedeDeAgente(user.id, user.sedeId)
 
       await user.load((loader) => preloadUsuarioCompleto(loader))
 

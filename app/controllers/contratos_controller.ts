@@ -14,6 +14,7 @@ import AgenteCaptacion from '#models/agente_captacion'
 import Convenio from '#models/convenio'
 import { normalizarId, validarSedeContrato } from '#services/usuario_permisos_service'
 import { aplicarSede } from '#services/sede_scope'
+import { agenteDeUsuario, alinearSedeDeAgente } from '#services/agente_usuario_service'
 
 import app from '@adonisjs/core/services/app'
 import { DateTime } from 'luxon'
@@ -420,17 +421,15 @@ export default class ContratosController {
     const user = await Usuario.find(contrato.usuarioId)
     if (!user) return
 
-    if (contrato.estado === 'activo') {
-      this.copiarCamposContratoEnUsuario(contrato, user)
-      await user.save()
-      return
-    }
-
-    const primary = await this.getContratoPrioritario(contrato.usuarioId)
-    if (primary) {
-      this.copiarCamposContratoEnUsuario(primary, user)
-      await user.save()
-    }
+    const fuente =
+      contrato.estado === 'activo'
+        ? contrato
+        : await this.getContratoPrioritario(contrato.usuarioId)
+    if (!fuente) return
+    this.copiarCamposContratoEnUsuario(fuente, user)
+    await user.save()
+    // La sede del usuario pudo cambiar con el contrato: su agente la sigue.
+    await alinearSedeDeAgente(user.id, user.sedeId)
   }
 
   /**
@@ -481,16 +480,14 @@ export default class ContratosController {
         `Usuario #${usuario.id}`
 
       try {
-        // ✅ SOLUCIÓN: updateOrCreate evita el error de duplicado
-        await AgenteCaptacion.updateOrCreate(
-          { usuarioId: usuario.id },
-          {
-            tipo,
-            nombre: nombreAgente,
-            telefono: telefonoUsuario,
-            activo: true,
-          }
-        )
+        // Busca el agente sin filtro de sede (updateOrCreate filtraba por la
+        // sede de la sesión y, si el agente estaba en otra, chocaba con el
+        // índice único de usuario_id). Luego le pone la sede del usuario.
+        const datos = { tipo, nombre: nombreAgente, telefono: telefonoUsuario, activo: true }
+        const existente = await agenteDeUsuario(usuario.id)
+        if (existente) await existente.merge(datos).save()
+        else await AgenteCaptacion.create({ usuarioId: usuario.id, ...datos })
+        await alinearSedeDeAgente(usuario.id, usuario.sedeId)
 
         if (tipo !== 'ASESOR_CONVENIO') return
 
