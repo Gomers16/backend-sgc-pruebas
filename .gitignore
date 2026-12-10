@@ -8,6 +8,9 @@ tmp
 .env.local
 .env.production.local
 .env.development.local
+# Cualquier otro .env.* (p. ej. .env.production) — salvo el ejemplo versionable
+.env.*
+!.env.example
 
 # Frontend assets compiled code
 public/assets
