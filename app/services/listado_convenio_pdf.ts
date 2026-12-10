@@ -11,8 +11,11 @@
 //  - TRANSFERENCIA: una tabla (N.º, Convenio, Número de cuenta, Ruta, Placas,
 //    Valor a cancelar) y total. Sin firmas.
 //  - OTROS: como transferencia, más la columna Método.
+//  - Tablas en cuadrícula: bordes finos gris medio en todas las celdas;
+//    títulos de columna con fondo gris claro y subtotales con fondo gris muy
+//    claro, ambos en negrita.
 //  - Si una tabla no cabe, sigue en otra página repitiendo encabezado y
-//    títulos de columnas. Pie: "Página X de Y".
+//    títulos de columnas (con sus bordes). Pie: "Página X de Y".
 //
 // Determinista: se genera solo desde lo guardado en
 // liquidacion_convenio_listados (filas en su orden y con su número, y la
@@ -49,8 +52,11 @@ const ALTO_PIE = 24
 const COLOR_MARCA = '#1a3c5e'
 const COLOR_TEXTO = '#222222'
 const COLOR_SUAVE = '#555555'
-const FONDO_ENCABEZADO = '#e8edf3'
-const FONDO_SUBTOTAL = '#f3f3f3'
+// Cuadrícula: bordes finos gris medio en todas las celdas.
+const COLOR_BORDE = '#9a9a9a'
+const GROSOR_BORDE = 0.5
+const FONDO_ENCABEZADO = '#e3e3e3' // títulos de columna: gris claro
+const FONDO_SUBTOTAL = '#f4f4f4' // subtotales: gris muy claro
 const TAM_FILA = 8.5
 const PAD = 4
 
@@ -232,12 +238,13 @@ class Dibujante {
       })
       x += c.ancho
     })
-    doc
-      .moveTo(MARGEN, y + alto)
-      .lineTo(MARGEN + ANCHO, y + alto)
-      .lineWidth(0.5)
-      .strokeColor('#cccccc')
-      .stroke()
+    // Borde de cada celda (líneas horizontales y verticales).
+    doc.lineWidth(GROSOR_BORDE).strokeColor(COLOR_BORDE)
+    let xBorde = MARGEN
+    for (const c of cols) {
+      doc.rect(xBorde, y, c.ancho, alto).stroke()
+      xBorde += c.ancho
+    }
     doc.lineWidth(1)
     doc.x = MARGEN
     doc.y = y + alto
