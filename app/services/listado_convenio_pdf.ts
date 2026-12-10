@@ -8,8 +8,9 @@
 //  - Cada fila (convenio) lleva su consecutivo en la columna "N.º".
 //  - EFECTIVO: un bloque por asesor comercial (N.º, Convenio, Dirección, Ruta,
 //    Placas, Valor a cancelar) con subtotal; total y firmas Entregó/Recibió.
-//  - TRANSFERENCIA: una tabla (N.º, Convenio, Número de cuenta, Ruta, Placas,
-//    Valor a cancelar) y total. Sin firmas.
+//  - TRANSFERENCIA: una tabla (N.º, Convenio, Cédula, Número de cuenta, Ruta,
+//    Placas, Valor a cancelar) y total. Sin firmas. Solo esta lista dibuja la
+//    cédula (aunque la foto la guarda para todas las filas).
 //  - OTROS: como transferencia, más la columna Método.
 //  - Tablas en cuadrícula: bordes finos gris medio en todas las celdas;
 //    títulos de columna con fondo gris claro y subtotales con fondo gris muy
@@ -97,7 +98,7 @@ export function textoRuta(f: Pick<ListadoConvenioFila, 'ruta' | 'sub_ruta'>): st
   return ruta ?? sub ?? '—'
 }
 
-interface Columna {
+export interface Columna {
   titulo: string
   ancho: number
   derecha?: boolean
@@ -133,8 +134,36 @@ const COL_CUENTA = (ancho: number): Columna => ({
   valor: (f) => f.numero_cuenta ?? '—',
 })
 
+/**
+ * Cédula/NIT del titular para el PDF: "—" si falta (fotos anteriores al
+ * 2026-12-10 o convenio sin documento) y "Pendiente" si es una de las
+ * cédulas inventadas por convenios_excel_seeder.ts (9999 + 6 dígitos), igual
+ * que formatearCedulaConvenio() en los Excel de liquidación.
+ */
+export function textoCedula(f: Pick<ListadoConvenioFila, 'cedula'>): string {
+  const doc = String(f.cedula ?? '').trim()
+  if (!doc) return '—'
+  if (/^9999\d{6}$/.test(doc)) return 'Pendiente'
+  return doc
+}
+
+/**
+ * TRANSFERENCIA lleva "Cédula" entre Convenio y Número de cuenta, con anchos
+ * propios. No reutiliza COL_RUTA/COL_PLACAS/COL_VALOR para no cambiar el
+ * dibujo de EFECTIVO ni de OTROS.
+ */
+const COLUMNAS_TRANSFERENCIA: Columna[] = [
+  COL_NUMERO,
+  COL_CONVENIO(130),
+  { titulo: 'Cédula', ancho: 72, valor: textoCedula },
+  COL_CUENTA(118),
+  { titulo: 'Ruta', ancho: 54, valor: textoRuta },
+  { titulo: 'Placas', ancho: 40, derecha: true, valor: (f) => String(f.placas) },
+  { titulo: 'Valor a cancelar', ancho: 84, derecha: true, valor: (f) => formatearPesos(f.valor) },
+]
+
 /** Columnas por lista; los anchos suman ANCHO (532). */
-function columnasDe(tipo: TipoListadoConvenio): Columna[] {
+export function columnasDe(tipo: TipoListadoConvenio): Columna[] {
   if (tipo === 'EFECTIVO') {
     return [
       COL_NUMERO,
@@ -145,9 +174,7 @@ function columnasDe(tipo: TipoListadoConvenio): Columna[] {
       COL_VALOR,
     ]
   }
-  if (tipo === 'TRANSFERENCIA') {
-    return [COL_NUMERO, COL_CONVENIO(152), COL_CUENTA(146), COL_RUTA, COL_PLACAS, COL_VALOR]
-  }
+  if (tipo === 'TRANSFERENCIA') return COLUMNAS_TRANSFERENCIA
   return [
     COL_NUMERO,
     COL_CONVENIO(126),

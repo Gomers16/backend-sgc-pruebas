@@ -8,6 +8,8 @@ import {
   formatearPesos,
   generarPdfListadoConvenio,
   textoRuta,
+  textoCedula,
+  columnasDe,
 } from '#services/listado_convenio_pdf'
 import { conSede } from '#services/sede_scope'
 import { invalidarCacheSedes } from '#middleware/sede_activa_middleware'
@@ -104,7 +106,11 @@ async function crearAsesor(nombre: string, sedeId: number) {
 async function crearConvenio(
   clave: string,
   sedeId: number,
-  extra: { metodo_pago?: string | null; numero_metodo_pago?: string | null } = {}
+  extra: {
+    metodo_pago?: string | null
+    numero_metodo_pago?: string | null
+    doc_numero?: string | null
+  } = {}
 ) {
   // sede: fixture en sede temporal del spec
   const [id] = await Database.table('convenios').insert({
@@ -117,6 +123,8 @@ async function crearConvenio(
     sede_id: sedeId,
     metodo_pago: extra.metodo_pago === undefined ? 'EFECTIVO' : extra.metodo_pago,
     numero_metodo_pago: extra.numero_metodo_pago ?? null,
+    doc_tipo: extra.doc_numero ? 'CC' : null,
+    doc_numero: extra.doc_numero ?? null,
   })
   ids.convenios[clave] = Number(id)
   return Number(id)
@@ -265,6 +273,7 @@ test.group('Listado PDF de convenios', (group) => {
     const tr1 = await crearConvenio('TR1', sedeA, {
       metodo_pago: 'TRANSFERENCIA',
       numero_metodo_pago: 'NEQUI 3001234567',
+      doc_numero: '1098765432',
     })
     const ot1 = await crearConvenio('OT1', sedeA, { metodo_pago: null })
     const ot2 = await crearConvenio('OT2', sedeA, {
@@ -417,6 +426,8 @@ test.group('Listado PDF de convenios', (group) => {
     )
     const l = await listadoDe(ok)
     assert.deepEqual(numerosDe(l), [[ids.convenios.TR1, antes + 1]])
+    // La foto guarda la cédula del titular (convenios.doc_numero).
+    assert.equal(l.convenios[0].cedula, '1098765432')
     assert.equal(l.total, 16000)
 
     const otros = await generar({ tipo: 'OTROS' })
@@ -594,6 +605,91 @@ test.group('Listado PDF de convenios', (group) => {
     assert.equal(textoRuta({ ruta: '5', sub_ruta: 'IBAGUE' }), '5 · IBAGUE')
     assert.equal(textoRuta({ ruta: 'INT', sub_ruta: null }), 'INT')
     assert.equal(textoRuta({ ruta: null, sub_ruta: null }), '—')
+  })
+
+  test('columna Cédula solo en TRANSFERENCIA, entre Convenio y Número de cuenta; anchos de la hoja', ({
+    assert,
+  }) => {
+    const titulos = (t: 'EFECTIVO' | 'TRANSFERENCIA' | 'OTROS') =>
+      columnasDe(t).map((c) => c.titulo)
+    assert.deepEqual(titulos('TRANSFERENCIA'), [
+      'N.º',
+      'Convenio',
+      'Cédula',
+      'Número de cuenta',
+      'Ruta',
+      'Placas',
+      'Valor a cancelar',
+    ])
+    assert.deepEqual(titulos('EFECTIVO'), [
+      'N.º',
+      'Convenio',
+      'Dirección',
+      'Ruta',
+      'Placas',
+      'Valor a cancelar',
+    ])
+    assert.deepEqual(titulos('OTROS'), [
+      'N.º',
+      'Convenio',
+      'Método',
+      'Número de cuenta',
+      'Ruta',
+      'Placas',
+      'Valor a cancelar',
+    ])
+    for (const t of ['EFECTIVO', 'TRANSFERENCIA', 'OTROS'] as const) {
+      assert.equal(
+        columnasDe(t).reduce((acc, c) => acc + c.ancho, 0),
+        532,
+        `anchos de ${t}`
+      )
+    }
+  })
+
+  test('cédula: valor del titular, "—" si falta (fotos viejas) y "Pendiente" si es inventada', ({
+    assert,
+  }) => {
+    assert.equal(textoCedula({ cedula: '1098765432' }), '1098765432')
+    assert.equal(textoCedula({ cedula: ' 900123456 ' }), '900123456')
+    assert.equal(textoCedula({ cedula: null }), '—')
+    assert.equal(textoCedula({ cedula: '' }), '—')
+    assert.equal(textoCedula({}), '—') // foto guardada antes de existir el campo
+    assert.equal(textoCedula({ cedula: '9999000001' }), 'Pendiente')
+  })
+
+  test('foto vieja sin cédula: el PDF de transferencia se dibuja sin fallar', async ({
+    assert,
+  }) => {
+    // Fila tal como quedaba en la foto antes del 2026-12-10 (sin "cedula").
+    const filaVieja = {
+      consecutivo: 1,
+      anio: 2026,
+      convenio_id: 1,
+      convenio_nombre: 'CONVENIO VIEJO',
+      asesores: ['ANA'],
+      direccion: null,
+      ruta: '2',
+      sub_ruta: null,
+      numero_cuenta: 'NEQUI 3000000000',
+      metodo_pago: 'TRANSFERENCIA',
+      turnos: 1,
+      placas: 1,
+      valor: 10000,
+    }
+    const datos = {
+      tipo: 'TRANSFERENCIA' as const,
+      fecha: DateTime.fromISO('2026-12-10T09:34:19'),
+      periodoInicio: DateTime.fromISO('2026-12-01'),
+      periodoFin: DateTime.fromISO('2026-12-07'),
+      sedeNombre: 'Sede de prueba',
+      convenios: [filaVieja],
+    }
+    const pdf = await generarPdfListadoConvenio(datos)
+    assert.equal(pdf.subarray(0, 5).toString(), '%PDF-')
+    assert.equal(paginas(pdf), 1)
+    // Y sigue siendo determinista.
+    assert.isTrue(pdf.equals(await generarPdfListadoConvenio(datos)))
   })
 
   test('formato de pesos con punto de miles', ({ assert }) => {

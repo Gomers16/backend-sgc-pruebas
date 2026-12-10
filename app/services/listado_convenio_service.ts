@@ -55,6 +55,7 @@ export async function filasListadoConvenios(
     .select(
       'conv.id as convenio_id',
       'conv.nombre as convenio_nombre',
+      'conv.doc_numero',
       'conv.direccion',
       'conv.ruta',
       'conv.sub_ruta',
@@ -66,6 +67,7 @@ export async function filasListadoConvenios(
     .groupBy(
       'conv.id',
       'conv.nombre',
+      'conv.doc_numero',
       'conv.direccion',
       'conv.ruta',
       'conv.sub_ruta',
@@ -104,6 +106,7 @@ export async function filasListadoConvenios(
         tipo: tipoListadoDeMetodo(r.metodo_pago),
         convenio_id: id,
         convenio_nombre: String(r.convenio_nombre ?? ''),
+        cedula: limpio(r.doc_numero),
         asesores,
         direccion: limpio(r.direccion),
         ruta: limpio(r.ruta),

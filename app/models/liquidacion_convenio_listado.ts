@@ -15,6 +15,11 @@ export type TipoListadoConvenio = 'EFECTIVO' | 'TRANSFERENCIA' | 'OTROS'
 export interface ListadoConvenioFila {
   convenio_id: number
   convenio_nombre: string
+  /**
+   * Cédula o NIT del titular (convenios.doc_numero). Opcional: las fotos
+   * guardadas antes del 2026-12-10 no la tienen (el PDF muestra "—").
+   */
+  cedula?: string | null
   /** Asesores comerciales del período (un convenio puede tener varios). */
   asesores: string[]
   direccion: string | null
