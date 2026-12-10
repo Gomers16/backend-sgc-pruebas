@@ -115,16 +115,21 @@ const COL_CONVENIO = (ancho: number): Columna => ({
   ancho,
   valor: (f) => f.convenio_nombre,
 })
-const COL_RUTA: Columna = { titulo: 'Ruta', ancho: 62, valor: textoRuta }
+// Anchos medidos a 8,5 pt (útil = ancho − 8 de relleno): Ruta para
+// "5 · IBAGUE" (43,7 pt) en una línea y para que la palabra más larga de las
+// rutas, "CAJAMARCA" (52,2 pt), no se parta a la mitad; Placas para el título en negrita (26,9 pt); Valor
+// para "$ 1.390.000" en negrita (44,9 pt, cabe hasta "$ 12.345.678"; el
+// título se parte en "Valor a / cancelar").
+const COL_RUTA: Columna = { titulo: 'Ruta', ancho: 61, valor: textoRuta }
 const COL_PLACAS: Columna = {
   titulo: 'Placas',
-  ancho: 46,
+  ancho: 36,
   derecha: true,
   valor: (f) => String(f.placas),
 }
 const COL_VALOR: Columna = {
   titulo: 'Valor a cancelar',
-  ancho: 92,
+  ancho: 58,
   derecha: true,
   valor: (f) => formatearPesos(f.valor),
 }
@@ -148,18 +153,18 @@ export function textoCedula(f: Pick<ListadoConvenioFila, 'cedula'>): string {
 }
 
 /**
- * TRANSFERENCIA lleva "Cédula" entre Convenio y Número de cuenta, con anchos
- * propios. No reutiliza COL_RUTA/COL_PLACAS/COL_VALOR para no cambiar el
- * dibujo de EFECTIVO ni de OTROS.
+ * TRANSFERENCIA lleva "Cédula" entre Convenio y Número de cuenta, con el
+ * ancho justo para 10 dígitos (47,3 pt). Número de cuenta con espacio para
+ * "BANCOLOMBIA 41150566094" (116,7 pt) en una línea.
  */
 const COLUMNAS_TRANSFERENCIA: Columna[] = [
   COL_NUMERO,
-  COL_CONVENIO(130),
-  { titulo: 'Cédula', ancho: 72, valor: textoCedula },
-  COL_CUENTA(118),
-  { titulo: 'Ruta', ancho: 54, valor: textoRuta },
-  { titulo: 'Placas', ancho: 40, derecha: true, valor: (f) => String(f.placas) },
-  { titulo: 'Valor a cancelar', ancho: 84, derecha: true, valor: (f) => formatearPesos(f.valor) },
+  COL_CONVENIO(160),
+  { titulo: 'Cédula', ancho: 57, valor: textoCedula },
+  COL_CUENTA(126),
+  COL_RUTA,
+  COL_PLACAS,
+  COL_VALOR,
 ]
 
 /** Columnas por lista; los anchos suman ANCHO (532). */
@@ -167,8 +172,8 @@ export function columnasDe(tipo: TipoListadoConvenio): Columna[] {
   if (tipo === 'EFECTIVO') {
     return [
       COL_NUMERO,
-      COL_CONVENIO(152),
-      { titulo: 'Dirección', ancho: 146, valor: (f) => f.direccion ?? '—' },
+      COL_CONVENIO(176),
+      { titulo: 'Dirección', ancho: 167, valor: (f) => f.direccion ?? '—' },
       COL_RUTA,
       COL_PLACAS,
       COL_VALOR,
@@ -177,9 +182,9 @@ export function columnasDe(tipo: TipoListadoConvenio): Columna[] {
   if (tipo === 'TRANSFERENCIA') return COLUMNAS_TRANSFERENCIA
   return [
     COL_NUMERO,
-    COL_CONVENIO(126),
+    COL_CONVENIO(155),
     { titulo: 'Método', ancho: 62, valor: (f) => f.metodo_pago ?? 'Sin método' },
-    COL_CUENTA(110),
+    COL_CUENTA(126),
     COL_RUTA,
     COL_PLACAS,
     COL_VALOR,
