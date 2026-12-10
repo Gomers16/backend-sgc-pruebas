@@ -1,8 +1,9 @@
 // app/models/liquidacion_convenio_listado.ts
 //
 // Un PDF de "Listado de convenios" generado desde Liquidación RTM. Guarda la
-// foto de lo que se imprimió (convenios, montos, placas) para reimprimirlo
-// igual y con el mismo consecutivo. Ver consecutivo_listado_convenio_service.
+// foto de lo que se imprimió (filas con su consecutivo, montos, placas) para
+// reimprimirlo igual y con los mismos números. El consecutivo es por fila
+// (convenio), no por PDF. Ver consecutivo_listado_convenio_service.
 import { compose } from '@adonisjs/core/helpers'
 import { SedeScoped } from '#models/mixins/sede_scoped'
 import { DateTime } from 'luxon'
@@ -26,6 +27,14 @@ export interface ListadoConvenioFila {
   valor: number
 }
 
+/** Fila ya numerada, tal como queda en la foto del listado e impresa en el PDF. */
+export interface ListadoConvenioFilaNumerada extends ListadoConvenioFila {
+  /** Consecutivo del convenio en su serie (sede, tipo, año). */
+  consecutivo: number
+  /** Año de la serie del consecutivo. */
+  anio: number
+}
+
 export default class LiquidacionConvenioListado extends compose(BaseModel, SedeScoped) {
   public static table = 'liquidacion_convenio_listados'
 
@@ -39,9 +48,6 @@ export default class LiquidacionConvenioListado extends compose(BaseModel, SedeS
   @column()
   declare tipo: TipoListadoConvenio
 
-  @column()
-  declare consecutivo: number
-
   @column.dateTime()
   declare fecha: DateTime
 
@@ -52,11 +58,11 @@ export default class LiquidacionConvenioListado extends compose(BaseModel, SedeS
   declare periodoFin: DateTime
 
   @column({
-    prepare: (v: ListadoConvenioFila[]) => JSON.stringify(v ?? []),
-    consume: (v: unknown): ListadoConvenioFila[] =>
-      typeof v === 'string' ? JSON.parse(v) : ((v as ListadoConvenioFila[]) ?? []),
+    prepare: (v: ListadoConvenioFilaNumerada[]) => JSON.stringify(v ?? []),
+    consume: (v: unknown): ListadoConvenioFilaNumerada[] =>
+      typeof v === 'string' ? JSON.parse(v) : ((v as ListadoConvenioFilaNumerada[]) ?? []),
   })
-  declare convenios: ListadoConvenioFila[]
+  declare convenios: ListadoConvenioFilaNumerada[]
 
   @column({ columnName: 'cantidad_convenios' })
   declare cantidadConvenios: number
@@ -75,4 +81,11 @@ export default class LiquidacionConvenioListado extends compose(BaseModel, SedeS
 
   @column.dateTime({ autoCreate: true, autoUpdate: true, columnName: 'updated_at' })
   declare updatedAt: DateTime
+
+  /** Rango de consecutivos del PDF (para el aviso "N.º 001 a 026"). */
+  get rangoConsecutivos(): { desde: number; hasta: number } | null {
+    const nums = this.convenios.map((f) => f.consecutivo)
+    if (!nums.length) return null
+    return { desde: Math.min(...nums), hasta: Math.max(...nums) }
+  }
 }

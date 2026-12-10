@@ -3,35 +3,44 @@
 // PDF del "Listado de convenios" (Liquidación RTM). Hoja carta vertical, una
 // lista por PDF (efectivo, transferencia u otros), sin detalle de placas.
 //
-//  - Encabezado en TODAS las páginas: título, sede, período liquidado, fecha
-//    de generación y, a la derecha, "Consecutivo N.º 001"; línea gruesa debajo.
-//  - EFECTIVO: un bloque por asesor comercial (Convenio, Dirección, Ruta,
+//  - Encabezado en TODAS las páginas: título, sede, período liquidado y fecha
+//    de generación; línea gruesa debajo.
+//  - Cada fila (convenio) lleva su consecutivo en la columna "N.º".
+//  - EFECTIVO: un bloque por asesor comercial (N.º, Convenio, Dirección, Ruta,
 //    Placas, Valor a cancelar) con subtotal; total y firmas Entregó/Recibió.
-//  - TRANSFERENCIA: una tabla (Convenio, Número de cuenta, Ruta, Placas,
+//  - TRANSFERENCIA: una tabla (N.º, Convenio, Número de cuenta, Ruta, Placas,
 //    Valor a cancelar) y total. Sin firmas.
 //  - OTROS: como transferencia, más la columna Método.
 //  - Si una tabla no cabe, sigue en otra página repitiendo encabezado y
 //    títulos de columnas. Pie: "Página X de Y".
 //
 // Determinista: se genera solo desde lo guardado en
-// liquidacion_convenio_listados (incluida la fecha, que también es la
-// CreationDate del PDF), así que reimprimir da el mismo archivo.
+// liquidacion_convenio_listados (filas en su orden y con su número, y la
+// fecha, que también es la CreationDate del PDF), así que reimprimir da el
+// mismo archivo. Las filas NO se reordenan aquí: el orden es el de la foto.
 
 import PDFDocument from 'pdfkit'
 import type { DateTime } from 'luxon'
-import type { ListadoConvenioFila, TipoListadoConvenio } from '#models/liquidacion_convenio_listado'
-import { formatearConsecutivo } from '#services/consecutivo_listado_convenio_service'
+import type {
+  ListadoConvenioFila,
+  ListadoConvenioFilaNumerada,
+  TipoListadoConvenio,
+} from '#models/liquidacion_convenio_listado'
+import {
+  asesorPrincipal,
+  formatearConsecutivo,
+} from '#services/consecutivo_listado_convenio_service'
 
 type Doc = PDFKit.PDFDocument
 
 export interface DatosPdfListadoConvenio {
   tipo: TipoListadoConvenio
-  consecutivo: number
   fecha: DateTime
   periodoInicio: DateTime
   periodoFin: DateTime
   sedeNombre: string
-  convenios: ListadoConvenioFila[]
+  /** En el orden en que se imprimen (el de la foto del listado). */
+  convenios: ListadoConvenioFilaNumerada[]
 }
 
 const MARGEN = 40
@@ -86,9 +95,14 @@ interface Columna {
   titulo: string
   ancho: number
   derecha?: boolean
-  valor: (f: ListadoConvenioFila) => string
+  valor: (f: ListadoConvenioFilaNumerada) => string
 }
 
+const COL_NUMERO: Columna = {
+  titulo: 'N.º',
+  ancho: 34,
+  valor: (f) => formatearConsecutivo(f.consecutivo),
+}
 const COL_CONVENIO = (ancho: number): Columna => ({
   titulo: 'Convenio',
   ancho,
@@ -117,20 +131,22 @@ const COL_CUENTA = (ancho: number): Columna => ({
 function columnasDe(tipo: TipoListadoConvenio): Columna[] {
   if (tipo === 'EFECTIVO') {
     return [
-      COL_CONVENIO(172),
-      { titulo: 'Dirección', ancho: 160, valor: (f) => f.direccion ?? '—' },
+      COL_NUMERO,
+      COL_CONVENIO(152),
+      { titulo: 'Dirección', ancho: 146, valor: (f) => f.direccion ?? '—' },
       COL_RUTA,
       COL_PLACAS,
       COL_VALOR,
     ]
   }
   if (tipo === 'TRANSFERENCIA') {
-    return [COL_CONVENIO(172), COL_CUENTA(160), COL_RUTA, COL_PLACAS, COL_VALOR]
+    return [COL_NUMERO, COL_CONVENIO(152), COL_CUENTA(146), COL_RUTA, COL_PLACAS, COL_VALOR]
   }
   return [
-    COL_CONVENIO(142),
-    { titulo: 'Método', ancho: 70, valor: (f) => f.metodo_pago ?? 'Sin método' },
-    COL_CUENTA(120),
+    COL_NUMERO,
+    COL_CONVENIO(126),
+    { titulo: 'Método', ancho: 62, valor: (f) => f.metodo_pago ?? 'Sin método' },
+    COL_CUENTA(110),
     COL_RUTA,
     COL_PLACAS,
     COL_VALOR,
@@ -155,15 +171,7 @@ class Dibujante {
       .fontSize(14)
       .fillColor(COLOR_MARCA)
       .text(`Liquidación de convenios RTM — ${TITULO_TIPO[datos.tipo]}`, MARGEN, top, {
-        width: 350,
-      })
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(13)
-      .fillColor(COLOR_MARCA)
-      .text(`Consecutivo N.º ${formatearConsecutivo(datos.consecutivo)}`, MARGEN + 350, top, {
-        width: ANCHO - 350,
-        align: 'right',
+        width: ANCHO,
       })
     const periodo = `${datos.periodoInicio.toFormat('dd/MM/yyyy')} a ${datos.periodoFin.toFormat('dd/MM/yyyy')}`
     doc.font('Helvetica').fontSize(9).fillColor(COLOR_SUAVE)
@@ -336,7 +344,7 @@ class Dibujante {
       doc.page.margins.bottom = 0
       doc.font('Helvetica').fontSize(8).fillColor(COLOR_SUAVE)
       doc.text(
-        `Consecutivo N.º ${formatearConsecutivo(this.datos.consecutivo)} · Página ${i - rango.start + 1} de ${rango.count}`,
+        `Página ${i - rango.start + 1} de ${rango.count}`,
         MARGEN,
         doc.page.height - MARGEN - 10,
         { width: ANCHO, align: 'right' }
@@ -346,15 +354,18 @@ class Dibujante {
   }
 }
 
-/** Agrupa filas de efectivo por asesor principal (el de más turnos). */
-function gruposPorAsesor(filas: ListadoConvenioFila[]) {
-  const grupos = new Map<string, ListadoConvenioFila[]>()
+/**
+ * Agrupa filas de efectivo por asesor principal (el de más turnos) SIN
+ * reordenar: las filas ya vienen por asesor y convenio desde la foto.
+ */
+function gruposPorAsesor(filas: ListadoConvenioFilaNumerada[]) {
+  const grupos = new Map<string, ListadoConvenioFilaNumerada[]>()
   for (const f of filas) {
-    const asesor = f.asesores[0] ?? 'Sin asesor'
+    const asesor = asesorPrincipal(f)
     if (!grupos.has(asesor)) grupos.set(asesor, [])
     grupos.get(asesor)!.push(f)
   }
-  return [...grupos.entries()].sort(([a], [b]) => a.localeCompare(b, 'es'))
+  return [...grupos.entries()]
 }
 
 /** Nombre del convenio + otros asesores del período, si los hubo. */
@@ -370,7 +381,7 @@ export function generarPdfListadoConvenio(datos: DatosPdfListadoConvenio): Promi
     margins: { top: MARGEN, bottom: MARGEN, left: MARGEN, right: MARGEN },
     bufferPages: true,
     info: {
-      Title: `Liquidación de convenios RTM — ${TITULO_TIPO[datos.tipo]} N.º ${formatearConsecutivo(datos.consecutivo)}`,
+      Title: `Liquidación de convenios RTM — ${TITULO_TIPO[datos.tipo]}`,
       Author: 'SGC',
       Creator: 'SGC',
       Producer: 'SGC',
@@ -390,9 +401,7 @@ export function generarPdfListadoConvenio(datos: DatosPdfListadoConvenio): Promi
   d.encabezado()
 
   const cols = columnasDe(datos.tipo)
-  const filas = [...datos.convenios].sort((a, b) =>
-    a.convenio_nombre.localeCompare(b.convenio_nombre, 'es')
-  )
+  const filas = datos.convenios
   const placas = filas.reduce((acc, f) => acc + f.placas, 0)
   const valor = filas.reduce((acc, f) => acc + f.valor, 0)
 
@@ -405,10 +414,21 @@ export function generarPdfListadoConvenio(datos: DatosPdfListadoConvenio): Promi
       d.tabla(
         cols,
         filasAsesor.map((f) => ({
-          valores: cols.map((c, i) => (i === 0 ? nombreConvenioEfectivo(f) : c.valor(f))),
+          valores: cols.map((c) =>
+            c.titulo === 'Convenio' ? nombreConvenioEfectivo(f) : c.valor(f)
+          ),
         })),
         `Asesor: ${asesor}`,
-        { valores: [`Subtotal ${asesor}`, '', '', String(sub.placas), formatearPesos(sub.valor)] }
+        {
+          valores: [
+            '',
+            `Subtotal ${asesor}`,
+            '',
+            '',
+            String(sub.placas),
+            formatearPesos(sub.valor),
+          ],
+        }
       )
       doc.y += 10
     }

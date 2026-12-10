@@ -4,23 +4,30 @@
 //
 //   POST /api/reportes-admin/liquidacion-rtm/convenios-listado/pdf
 //        { fecha_inicio, fecha_fin, tipo, convenio_ids? }
-//        Genera un PDF NUEVO (gasta un consecutivo de la sede y el tipo).
+//        Genera un PDF NUEVO. Cada fila (convenio) lleva su consecutivo: se
+//        reutiliza el que ya tenga en ese rango exacto y lista; los demás
+//        toman los siguientes de la serie (sede, tipo, año).
 //        Sin convenio_ids → toda la lista de ese tipo en el período.
+//        Respuesta: X-Listado-Id, X-Consecutivo-Desde, X-Consecutivo-Hasta.
 //   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/:id/pdf
-//   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/reimprimir?tipo=&consecutivo=
-//        Reimprimen desde la foto guardada: mismo PDF, mismo número, no gastan.
+//   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/reimprimir?tipo=&consecutivo=&anio=
+//        Reimprimen desde la foto guardada: mismo PDF, mismos números, no
+//        gastan. Por número: el PDF más reciente que contiene esa fila
+//        (anio por defecto: el actual).
 //
-// Generar y reimprimir por (tipo, consecutivo) exigen una sede concreta:
-// con "todas" → 400 antes de consultar o de tomar número.
+// Generar y reimprimir por número exigen una sede concreta: con "todas" →
+// 400 antes de consultar o de tomar números.
 
 import type { HttpContext } from '@adonisjs/core/http'
 import Database from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
 import LiquidacionConvenioListado from '#models/liquidacion_convenio_listado'
 import {
+  anioDeSerie,
   esTipoListadoConvenio,
   formatearConsecutivo,
   registrarListadoConvenio,
+  ZONA_LISTADO,
 } from '#services/consecutivo_listado_convenio_service'
 import { filasListadoConvenios } from '#services/listado_convenio_service'
 import { generarPdfListadoConvenio } from '#services/listado_convenio_pdf'
@@ -41,19 +48,23 @@ async function nombreSede(sedeId: number): Promise<string> {
 async function enviarPdf(response: HttpContext['response'], listado: LiquidacionConvenioListado) {
   const buffer = await generarPdfListadoConvenio({
     tipo: listado.tipo,
-    consecutivo: listado.consecutivo,
     fecha: listado.fecha,
     periodoInicio: listado.periodoInicio,
     periodoFin: listado.periodoFin,
     sedeNombre: await nombreSede(listado.sedeId),
     convenios: listado.convenios,
   })
-  const nombre = `Listado_convenios_${listado.tipo.toLowerCase()}_${formatearConsecutivo(listado.consecutivo)}.pdf`
+  const dia = listado.fecha.setZone(ZONA_LISTADO).toISODate()
+  const nombre = `Listado_convenios_${listado.tipo.toLowerCase()}_${dia}.pdf`
   response.header('Content-Type', 'application/pdf')
   response.header('Content-Disposition', `attachment; filename="${nombre}"`)
-  response.header('X-Listado-Id', String(listado.id))
   // Expuestos al front por config/cors.ts (exposeHeaders).
-  response.header('X-Consecutivo', formatearConsecutivo(listado.consecutivo))
+  response.header('X-Listado-Id', String(listado.id))
+  const rango = listado.rangoConsecutivos
+  if (rango) {
+    response.header('X-Consecutivo-Desde', formatearConsecutivo(rango.desde))
+    response.header('X-Consecutivo-Hasta', formatearConsecutivo(rango.hasta))
+  }
   return response.send(buffer)
 }
 
@@ -133,19 +144,50 @@ export default class LiquidacionConvenioListadosController {
   }
 
   public async reimprimir({ request, response }: HttpContext) {
-    // (tipo, consecutivo) solo identifican un listado dentro de UNA sede.
+    // (tipo, año, consecutivo) solo identifican una fila dentro de UNA sede.
     const sedeId = sedeParaEscritura()
     const tipo = request.input('tipo')
     const consecutivo = Number(request.input('consecutivo'))
+    const anioRaw = request.input('anio')
+    const anio =
+      anioRaw === undefined || anioRaw === null || anioRaw === ''
+        ? anioDeSerie(DateTime.now())
+        : Number(anioRaw)
     if (!esTipoListadoConvenio(tipo)) {
       return response.badRequest({ message: 'tipo debe ser EFECTIVO, TRANSFERENCIA u OTROS' })
     }
     if (!Number.isInteger(consecutivo) || consecutivo <= 0) {
       return response.badRequest({ message: 'consecutivo inválido' })
     }
-    const q = LiquidacionConvenioListado.query().where({ tipo, consecutivo })
+    if (!Number.isInteger(anio) || anio < 2000 || anio > 9999) {
+      return response.badRequest({ message: 'anio inválido' })
+    }
+
+    // sede: la sede de escritura del request (sedeParaEscritura)
+    const q = Database.from('liquidacion_convenio_numeros')
+      .where({ tipo, anio, consecutivo })
+      .select('sede_id', 'convenio_id')
+      .select(Database.raw(`DATE_FORMAT(periodo_inicio, '%Y-%m-%d') as periodo_inicio`))
+      .select(Database.raw(`DATE_FORMAT(periodo_fin, '%Y-%m-%d') as periodo_fin`))
     if (sedeId) q.where('sede_id', sedeId)
-    const listado = await q.first()
+    const asignacion = await q.first()
+    if (!asignacion) return response.notFound({ message: 'Consecutivo no encontrado' })
+
+    // PDF más reciente de ese rango y lista que contiene la fila.
+    const listados = await LiquidacionConvenioListado.query()
+      .where('sede_id', asignacion.sede_id)
+      .where('tipo', tipo)
+      .where('periodo_inicio', asignacion.periodo_inicio)
+      .where('periodo_fin', asignacion.periodo_fin)
+      .orderBy('id', 'desc')
+    const listado = listados.find((l) =>
+      l.convenios.some(
+        (f) =>
+          f.convenio_id === Number(asignacion.convenio_id) &&
+          f.consecutivo === consecutivo &&
+          f.anio === anio
+      )
+    )
     if (!listado) return response.notFound({ message: 'Listado no encontrado' })
     return enviarPdf(response, listado)
   }

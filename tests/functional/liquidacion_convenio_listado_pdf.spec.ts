@@ -200,6 +200,8 @@ async function limpiar() {
     // sede: todo lo de las sedes temporales del spec
     await Database.from('liquidacion_convenio_listados').whereIn('sede_id', sedes).delete()
     // sede: todo lo de las sedes temporales del spec
+    await Database.from('liquidacion_convenio_numeros').whereIn('sede_id', sedes).delete()
+    // sede: todo lo de las sedes temporales del spec
     await Database.from('liquidacion_convenio_consecutivos').whereIn('sede_id', sedes).delete()
   }
   if (ids.usuarios.length) {
@@ -211,13 +213,22 @@ async function limpiar() {
   invalidarCacheSedes()
 }
 
-/** Último consecutivo gastado de (sede, tipo); 0 si nunca generó. */
+/** Año de la serie de un PDF generado hoy (fecha de generación en Bogotá). */
+const ANIO = DateTime.now().setZone('America/Bogota').year
+const HOY = DateTime.now().setZone('America/Bogota').toISODate()
+
+/** Último consecutivo gastado de (sede, tipo) este año; 0 si nunca generó. */
 async function ultimo(sedeId: number, tipo: string): Promise<number> {
   // sede: contador de la sede temporal del spec
   const r = await Database.from('liquidacion_convenio_consecutivos')
-    .where({ sede_id: sedeId, tipo })
+    .where({ sede_id: sedeId, tipo, anio: ANIO })
     .first()
   return r ? Number(r.ultimo) : 0
+}
+
+/** [convenio_id, consecutivo] de cada fila, en el orden del PDF. */
+function numerosDe(l: LiquidacionConvenioListado): [number, number][] {
+  return l.convenios.map((f) => [f.convenio_id, f.consecutivo])
 }
 
 async function listadoDe(res: Respuesta) {
@@ -332,29 +343,58 @@ test.group('Listado PDF de convenios', (group) => {
     assert.equal(por('OT2').metodo_pago, 'TARJETA')
   })
 
-  test('genera el PDF de efectivo con consecutivo 001 y guarda la foto', async ({ assert }) => {
+  test('genera el PDF de efectivo: cada fila con su número en orden (asesor, convenio) y guarda la foto', async ({
+    assert,
+  }) => {
     const res = await generar({ tipo: 'EFECTIVO' })
     assert.equal(res.status, 200)
     assert.equal(res.header('content-type'), 'application/pdf')
-    assert.equal(res.header('x-consecutivo'), '001')
-    assert.include(res.header('content-disposition') ?? '', 'Listado_convenios_efectivo_001.pdf')
+    assert.include(res.header('content-disposition') ?? '', `Listado_convenios_efectivo_${HOY}.pdf`)
+    assert.equal(res.header('x-consecutivo-desde'), '001')
+    assert.equal(res.header('x-consecutivo-hasta'), '002')
     assert.equal(res.pdf.subarray(0, 5).toString(), '%PDF-')
 
     const l = await listadoDe(res)
     assert.equal(l.sedeId, sedeA)
     assert.equal(l.tipo, 'EFECTIVO')
-    assert.equal(l.consecutivo, 1)
     assert.equal(l.usuarioId, admin.id)
-    assert.sameMembers(
-      l.convenios.map((f) => f.convenio_id),
-      [ids.convenios.EF1, ids.convenios.EF2]
-    )
+    // EF1 va con ANA (su asesor de más turnos) y EF2 con BETO → 001, 002.
+    assert.deepEqual(numerosDe(l), [
+      [ids.convenios.EF1, 1],
+      [ids.convenios.EF2, 2],
+    ])
+    assert.isTrue(l.convenios.every((f) => f.anio === ANIO))
     assert.equal(l.total, 35000)
     assert.equal(l.totalPlacas, 3)
     assert.equal(l.periodoInicio.toISODate(), R.fecha_inicio)
+    assert.equal(await ultimo(sedeA, 'EFECTIVO'), 2)
 
+    // Otro PDF del mismo rango y lista: mismos números, no gasta nada.
     const otro = await generar({ tipo: 'EFECTIVO' })
-    assert.equal(otro.header('x-consecutivo'), '002')
+    assert.equal(otro.status, 200)
+    assert.deepEqual(numerosDe(await listadoDe(otro)), numerosDe(l))
+    assert.equal(await ultimo(sedeA, 'EFECTIVO'), 2)
+
+    // Solo uno de ellos: conserva el suyo.
+    const solo = await generar({ tipo: 'EFECTIVO', convenio_ids: [ids.convenios.EF2] })
+    assert.equal(solo.header('x-consecutivo-desde'), '002')
+    assert.equal(solo.header('x-consecutivo-hasta'), '002')
+    assert.equal(await ultimo(sedeA, 'EFECTIVO'), 2)
+  })
+
+  test('otro rango de fechas: el mismo convenio recibe el siguiente número', async ({ assert }) => {
+    const antes = await ultimo(sedeA, 'EFECTIVO')
+    const quincena = { fecha_inicio: '2033-03-01', fecha_fin: '2033-03-15' }
+    const res = await generar({ tipo: 'EFECTIVO', ...quincena })
+    assert.equal(res.status, 200)
+    assert.deepEqual(numerosDe(await listadoDe(res)), [
+      [ids.convenios.EF1, antes + 1],
+      [ids.convenios.EF2, antes + 2],
+    ])
+    // Reimprimir exactamente ese rango conserva los números.
+    const deNuevo = await generar({ tipo: 'EFECTIVO', ...quincena })
+    assert.deepEqual(numerosDe(await listadoDe(deNuevo)), numerosDe(await listadoDe(res)))
+    assert.equal(await ultimo(sedeA, 'EFECTIVO'), antes + 2)
   })
 
   test('selección: solo los convenios pedidos; uno de otra lista → 422 sin gastar número', async ({
@@ -371,18 +411,22 @@ test.group('Listado PDF de convenios', (group) => {
 
     const ok = await generar({ tipo: 'TRANSFERENCIA', convenio_ids: [ids.convenios.TR1] })
     assert.equal(ok.status, 200)
-    assert.equal(ok.header('x-consecutivo'), String(antes + 1).padStart(3, '0'))
-    const l = await listadoDe(ok)
-    assert.deepEqual(
-      l.convenios.map((f) => f.convenio_id),
-      [ids.convenios.TR1]
+    assert.include(
+      ok.header('content-disposition') ?? '',
+      `Listado_convenios_transferencia_${HOY}.pdf`
     )
+    const l = await listadoDe(ok)
+    assert.deepEqual(numerosDe(l), [[ids.convenios.TR1, antes + 1]])
     assert.equal(l.total, 16000)
 
     const otros = await generar({ tipo: 'OTROS' })
     assert.equal(otros.status, 200)
     const lo = await listadoDe(otros)
-    assert.equal(lo.cantidadConvenios, 2)
+    // OTROS numera aparte: OT1 y OT2 (por nombre) → 001, 002.
+    assert.deepEqual(numerosDe(lo), [
+      [ids.convenios.OT1, 1],
+      [ids.convenios.OT2, 2],
+    ])
     assert.equal(lo.total, 13000)
   })
 
@@ -407,7 +451,7 @@ test.group('Listado PDF de convenios', (group) => {
     assert.equal(await ultimo(sedeA, 'EFECTIVO'), antes)
   })
 
-  test('"todas" las sedes → 400 al generar y al reimprimir por número, sin gastar consecutivo', async ({
+  test('"todas" las sedes → 400 al generar y al reimprimir por número, sin gastar números', async ({
     assert,
   }) => {
     const tipos = ['EFECTIVO', 'TRANSFERENCIA', 'OTROS']
@@ -421,27 +465,33 @@ test.group('Listado PDF de convenios', (group) => {
     assert.deepEqual(despues, antes)
   })
 
-  test('reimprimir por id y por (tipo, consecutivo): mismo PDF byte a byte, sin gastar número', async ({
+  test('reimprimir por id y por número de fila: mismo PDF byte a byte, mismos números, sin gastar', async ({
     assert,
   }) => {
     const original = await generar({ tipo: 'EFECTIVO' })
     assert.equal(original.status, 200)
     const id = Number(original.header('x-listado-id'))
-    const consecutivo = Number(original.header('x-consecutivo'))
     const gastados = await ultimo(sedeA, 'EFECTIVO')
 
     const porId = await pedir('GET', `${BASE}/${id}/pdf`, admin.h)
     assert.equal(porId.status, 200)
-    assert.equal(porId.header('x-consecutivo'), original.header('x-consecutivo'))
+    assert.equal(porId.header('x-consecutivo-desde'), original.header('x-consecutivo-desde'))
+    assert.equal(porId.header('x-consecutivo-hasta'), original.header('x-consecutivo-hasta'))
     assert.isTrue(porId.pdf.equals(original.pdf), 'por id: PDF distinto')
 
-    const porNumero = await pedir(
-      'GET',
-      `${BASE}/reimprimir?tipo=EFECTIVO&consecutivo=${consecutivo}`,
-      admin.h
-    )
-    assert.equal(porNumero.status, 200)
-    assert.isTrue(porNumero.pdf.equals(original.pdf), 'por número: PDF distinto')
+    // Por el número de cualquiera de sus filas → el PDF más reciente que la contiene.
+    for (const n of [1, 2]) {
+      const porNumero = await pedir(
+        'GET',
+        `${BASE}/reimprimir?tipo=EFECTIVO&consecutivo=${n}&anio=${ANIO}`,
+        admin.h
+      )
+      assert.equal(porNumero.status, 200)
+      assert.isTrue(porNumero.pdf.equals(original.pdf), `por número ${n}: PDF distinto`)
+    }
+    // Sin anio: el del año actual.
+    const sinAnio = await pedir('GET', `${BASE}/reimprimir?tipo=EFECTIVO&consecutivo=1`, admin.h)
+    assert.isTrue(sinAnio.pdf.equals(original.pdf))
 
     // "todas" puede reimprimir por id (es lectura).
     const todas = await pedir('GET', `${BASE}/${id}/pdf`, { ...admin.h, 'X-Sede-Id': 'todas' })
@@ -456,6 +506,12 @@ test.group('Listado PDF de convenios', (group) => {
       admin.h
     )
     assert.equal(inexistente.status, 404)
+    const otroAnio = await pedir(
+      'GET',
+      `${BASE}/reimprimir?tipo=EFECTIVO&consecutivo=1&anio=${ANIO - 1}`,
+      admin.h
+    )
+    assert.equal(otroAnio.status, 404)
   })
 
   test('aislamiento por sede: la sede B numera aparte, solo ve lo suyo y no reimprime lo de A', async ({
@@ -466,13 +522,10 @@ test.group('Listado PDF de convenios', (group) => {
 
     const b = await generar({ tipo: 'EFECTIVO' }, gerB.h)
     assert.equal(b.status, 200)
-    assert.equal(b.header('x-consecutivo'), '001')
+    assert.equal(b.header('x-consecutivo-desde'), '001')
     const lb = await listadoDe(b)
     assert.equal(lb.sedeId, sedeB)
-    assert.deepEqual(
-      lb.convenios.map((f) => f.convenio_id),
-      [ids.convenios.EFB]
-    )
+    assert.deepEqual(numerosDe(lb), [[ids.convenios.EFB, 1]])
 
     // Un convenio de la sede A no está en la lista de B.
     const ajeno = await generar({ tipo: 'EFECTIVO', convenio_ids: [ids.convenios.EF1] }, gerB.h)
@@ -482,8 +535,10 @@ test.group('Listado PDF de convenios', (group) => {
     assert.equal(reA.status, 404)
   })
 
-  test('PDF: una página si cabe; si no, sigue en más páginas', async ({ assert }) => {
+  test('PDF: una página si cabe; si no, sigue en más páginas; determinista', async ({ assert }) => {
     const fila = (i: number, nombreAsesor: string) => ({
+      consecutivo: i,
+      anio: 2033,
       convenio_id: i,
       convenio_nombre: `CONVENIO ${String(i).padStart(3, '0')}`,
       asesores: [nombreAsesor],
@@ -497,7 +552,6 @@ test.group('Listado PDF de convenios', (group) => {
       valor: 20000,
     })
     const base = {
-      consecutivo: 1,
       fecha: DateTime.fromISO('2033-03-31T15:30:00'),
       periodoInicio: DateTime.fromISO('2033-03-01'),
       periodoFin: DateTime.fromISO('2033-03-31'),
@@ -513,7 +567,7 @@ test.group('Listado PDF de convenios', (group) => {
     const largo = await generarPdfListadoConvenio({
       ...base,
       tipo: 'EFECTIVO',
-      convenios: Array.from({ length: 90 }, (_, i) => fila(i + 1, i % 3 ? 'ANA' : 'BETO')),
+      convenios: Array.from({ length: 90 }, (_, i) => fila(i + 1, i < 60 ? 'ANA' : 'BETO')),
     })
     assert.isAtLeast(paginas(largo), 3)
 
@@ -524,7 +578,7 @@ test.group('Listado PDF de convenios', (group) => {
     })
     assert.isAtLeast(paginas(transf), 2)
 
-    // Mismos datos → mismo archivo (determinista).
+    // Mismos datos → mismo archivo.
     const otraVez = await generarPdfListadoConvenio({
       ...base,
       tipo: 'EFECTIVO',
