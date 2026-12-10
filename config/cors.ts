@@ -76,6 +76,9 @@ const corsConfig = defineConfig({
     'content-length',
     'authorization',
     'x-detalle-truncado',
+    // Listado PDF de convenios (Liquidación RTM): número y id del PDF generado.
+    'x-consecutivo',
+    'x-listado-id',
   ],
   credentials: true,
   maxAge: 90,

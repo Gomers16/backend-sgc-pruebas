@@ -30,6 +30,7 @@ import {
 } from '#services/meta_comercial_rtm_service'
 import { excluirSegundaVez, excluirSegundaVezSql } from '#services/segunda_vez_service'
 import { sqlConsecutivoDescuentoDelTurno } from '#services/consecutivo_descuento_service'
+import { tipoListadoDeMetodo } from '#services/consecutivo_listado_convenio_service'
 import { calcularPct, calcularSemaforo } from '#services/semaforo_service'
 import {
   COMERCIAL_POR_CONVENIO,
@@ -3623,19 +3624,23 @@ export default class ReportesAdministrativosController {
         'conv.id as convenio_id',
         'conv.nombre as convenio_nombre',
         'conv.doc_numero as convenio_doc_numero',
+        'conv.metodo_pago as convenio_metodo_pago',
         'a.nombre as asesor_comercial_nombre'
       )
       .select(Database.raw('GROUP_CONCAT(DISTINCT c.estado) as estados'))
       .select(...idsSelect)
       .count('* as cantidad_vehiculos')
       .sum('c.monto_convenio as total_convenio')
-      .groupBy('conv.id', 'conv.nombre', 'conv.doc_numero', 'a.id', 'a.nombre')
+      .groupBy('conv.id', 'conv.nombre', 'conv.doc_numero', 'conv.metodo_pago', 'a.id', 'a.nombre')
       .orderBy('total_convenio', 'desc')) as any[]
 
     const convenios = conveniosRows.map((r) => ({
       convenio_id: Number(r.convenio_id),
       convenio_nombre: r.convenio_nombre,
       convenio_doc_numero: r.convenio_doc_numero ?? null,
+      // Lista del "Listado PDF" (chips EFECTIVO / TRANSFERENCIA / OTROS).
+      convenio_metodo_pago: r.convenio_metodo_pago ?? null,
+      tipo_listado: tipoListadoDeMetodo(r.convenio_metodo_pago),
       asesor_comercial_nombre: r.asesor_comercial_nombre,
       cantidad_vehiculos: Number(r.cantidad_vehiculos),
       total_convenio: Number(r.total_convenio) || 0,

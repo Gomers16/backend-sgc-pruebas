@@ -2803,6 +2803,25 @@ router
           )
           return new ReportesAdministrativosController().liquidacionRtmExportarPlacas(ctx)
         })
+        // Listado PDF de convenios (sección Convenios del modal Liquidación RTM).
+        router.post('/liquidacion-rtm/convenios-listado/pdf', async (ctx) => {
+          const { default: LiquidacionConvenioListadosController } = await import(
+            '#controllers/liquidacion_convenio_listados_controller'
+          )
+          return new LiquidacionConvenioListadosController().generar(ctx)
+        })
+        router.get('/liquidacion-rtm/convenios-listado/reimprimir', async (ctx) => {
+          const { default: LiquidacionConvenioListadosController } = await import(
+            '#controllers/liquidacion_convenio_listados_controller'
+          )
+          return new LiquidacionConvenioListadosController().reimprimir(ctx)
+        })
+        router.get('/liquidacion-rtm/convenios-listado/:id/pdf', async (ctx) => {
+          const { default: LiquidacionConvenioListadosController } = await import(
+            '#controllers/liquidacion_convenio_listados_controller'
+          )
+          return new LiquidacionConvenioListadosController().pdfPorId(ctx)
+        })
         router.get('/historial-liquidaciones/excel', async (ctx) => {
           const { default: ReportesAdministrativosController } = await import(
             '#controllers/reportes_administrativos_controller'

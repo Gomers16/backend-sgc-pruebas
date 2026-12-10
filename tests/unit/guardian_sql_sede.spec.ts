@@ -40,6 +40,8 @@ export const TABLAS_SEDE = new Set([
   'comisiones',
   'comprobantes_pago',
   'liquidaciones',
+  'liquidacion_convenio_listados',
+  'liquidacion_convenio_consecutivos',
   'tickets',
   'telemercadeo_gestiones',
   'telemercadeo_ciclos',
