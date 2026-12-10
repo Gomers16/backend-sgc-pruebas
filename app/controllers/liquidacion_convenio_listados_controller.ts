@@ -8,7 +8,10 @@
 //        reutiliza el que ya tenga en ese rango exacto y lista; los demás
 //        toman los siguientes de la serie (sede, tipo, año).
 //        Sin convenio_ids → toda la lista de ese tipo en el período.
-//        Respuesta: X-Listado-Id, X-Consecutivo-Desde, X-Consecutivo-Hasta.
+//        Respuesta: X-Listado-Id, X-Consecutivo-Desde, X-Consecutivo-Hasta y,
+//        si se pidieron convenios de la lista sin nada que cancelar (todas
+//        sus comisiones ANULADAS o $0), X-Convenios-Omitidos (ids). Un id de
+//        otra lista, sin comisiones o de otra sede → 422 con nombre y causa.
 //   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/:id/pdf
 //   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/reimprimir?tipo=&consecutivo=&anio=
 //        Reimprimen desde la foto guardada: mismo PDF, mismos números, no
@@ -29,7 +32,12 @@ import {
   registrarListadoConvenio,
   ZONA_LISTADO,
 } from '#services/consecutivo_listado_convenio_service'
-import { filasListadoConvenios } from '#services/listado_convenio_service'
+import {
+  explicarConveniosFueraDeLista,
+  filasListadoConvenios,
+  textoExplicaciones,
+  type Explicacion,
+} from '#services/listado_convenio_service'
 import { generarPdfListadoConvenio } from '#services/listado_convenio_pdf'
 import { sedeParaEscritura } from '#services/sede_scope'
 
@@ -101,24 +109,37 @@ export default class LiquidacionConvenioListadosController {
     const filas = await filasListadoConvenios(fechaInicio, fechaFin)
     const deLaLista = filas.filter((f) => f.tipo === tipo)
     let elegidas = deLaLista
+    let omitidos: Explicacion[] = []
     if (ids.length) {
       const disponibles = new Set(deLaLista.map((f) => f.convenio_id))
-      const fuera = ids.filter((id) => !disponibles.has(id))
+      const noEstan = ids.filter((id) => !disponibles.has(id))
+      const { sinNadaPorPagar, fuera } = await explicarConveniosFueraDeLista(
+        noEstan,
+        tipo,
+        fechaInicio,
+        fechaFin
+      )
       if (fuera.length) {
         // No se mezclan listas ni se imprime algo distinto a lo elegido.
         return response.unprocessableEntity({
           code: 'CONVENIOS_FUERA_DE_LA_LISTA',
-          message: `Hay convenios que no están en la lista ${tipo} del período: ${fuera.join(', ')}`,
-          convenio_ids: fuera,
+          message: `Hay convenios que no están en la lista ${tipo} del período: ${textoExplicaciones(fuera)}`,
+          convenio_ids: fuera.map((e) => e.convenio_id),
+          convenios: fuera,
         })
       }
+      // De la misma lista pero sin nada que cancelar (todas ANULADAS, $0):
+      // no son una fila del listado; se omiten sin error y se avisa.
+      omitidos = sinNadaPorPagar
       const set = new Set(ids)
       elegidas = deLaLista.filter((f) => set.has(f.convenio_id))
     }
     if (!elegidas.length) {
+      const detalle = omitidos.length ? `: ${textoExplicaciones(omitidos)}` : ''
       return response.unprocessableEntity({
         code: 'LISTADO_VACIO',
-        message: `No hay convenios en la lista ${tipo} para el período`,
+        message: `No hay convenios con valor a cancelar en la lista ${tipo} para el período${detalle}`,
+        convenios: omitidos,
       })
     }
 
@@ -131,6 +152,10 @@ export default class LiquidacionConvenioListadosController {
     })
     // Se imprime desde lo guardado: el mismo camino que la reimpresión.
     const guardado = await LiquidacionConvenioListado.findOrFail(creado.id)
+    // Expuesto al front por config/cors.ts (exposeHeaders).
+    if (omitidos.length) {
+      response.header('X-Convenios-Omitidos', omitidos.map((e) => e.convenio_id).join(','))
+    }
     return enviarPdf(response, guardado)
   }
 

@@ -13,6 +13,10 @@
 //  - Placas = COUNT(DISTINCT placa) de los turnos de esas comisiones
 //    (comisiones → captacion_dateos → turnos_rtms). Una comisión sin turno
 //    vinculado cuenta en turnos pero no en placas.
+//  - Solo convenios con algo que cancelar: valor > 0. Uno con todas sus
+//    comisiones del período ANULADAS, o con valor $0, sale en la tabla pero
+//    no en el listado; la tabla lo marca con en_listado = false y la causa
+//    (marcarEnListado), para que chips, casillas y PDF cuenten lo mismo.
 //
 // La lista (EFECTIVO / TRANSFERENCIA / OTROS) sale de convenios.metodo_pago,
 // con tipoListadoDeMetodo().
@@ -97,6 +101,7 @@ export async function filasListadoConvenios(
   }
 
   return totales
+    .filter((r) => (valorDe.get(Number(r.convenio_id)) ?? 0) > 0)
     .map((r) => {
       const id = Number(r.convenio_id)
       const asesores = (asesoresDe.get(id) ?? [])
@@ -124,4 +129,117 @@ export async function filasListadoConvenios(
 function limpio(v: unknown): string | null {
   const s = v === null || v === undefined ? '' : String(v).trim()
   return s ? s : null
+}
+
+/** Por qué un convenio de la tabla no entra al listado del período. */
+export type CausaFueraListado = 'ANULADAS' | 'VALOR_CERO'
+
+export const TEXTO_CAUSA_FUERA_LISTADO: Record<CausaFueraListado, string> = {
+  ANULADAS: 'todas sus comisiones del período están ANULADAS',
+  VALOR_CERO: 'valor a cancelar $ 0',
+}
+
+/**
+ * Para las filas de la sección Convenios del modal: `en_listado` (el convenio
+ * es una fila de filasListadoConvenios() en el período) y, si no lo es, la
+ * causa. Recibe las filas ya calculadas del listado para no consultar dos veces.
+ */
+export function marcarEnListado<T extends { convenio_id: number; estados: string }>(
+  filasTabla: T[],
+  listado: Pick<FilaListadoConTipo, 'convenio_id'>[]
+): (T & { en_listado: boolean; causa_fuera_listado: CausaFueraListado | null })[] {
+  const enListado = new Set(listado.map((f) => f.convenio_id))
+  // Un convenio puede tener varias filas (una por asesor): la causa se mira
+  // con los estados de todas.
+  const estadosDe = new Map<number, Set<string>>()
+  for (const r of filasTabla) {
+    const set = estadosDe.get(r.convenio_id) ?? new Set<string>()
+    for (const e of String(r.estados ?? '').split(',')) if (e) set.add(e)
+    estadosDe.set(r.convenio_id, set)
+  }
+  return filasTabla.map((r) => {
+    if (enListado.has(r.convenio_id)) return { ...r, en_listado: true, causa_fuera_listado: null }
+    const estados = estadosDe.get(r.convenio_id) ?? new Set<string>()
+    const soloAnuladas = estados.size > 0 && [...estados].every((e) => e === 'ANULADA')
+    return {
+      ...r,
+      en_listado: false,
+      causa_fuera_listado: soloAnuladas ? 'ANULADAS' : 'VALOR_CERO',
+    }
+  })
+}
+
+/**
+ * Nombre y causa de cada id pedido que no está en la lista `tipo` del
+ * período, para el mensaje del 422. `sinNadaPorPagar` = ids de la misma
+ * lista con comisiones en el período pero sin valor a cancelar (se omiten).
+ */
+export async function explicarConveniosFueraDeLista(
+  ids: number[],
+  tipo: TipoListadoConvenio,
+  fechaInicio: string,
+  fechaFin: string
+): Promise<{ sinNadaPorPagar: Explicacion[]; fuera: Explicacion[] }> {
+  if (!ids.length) return { sinNadaPorPagar: [], fuera: [] }
+  // sede: aplicarSede(conv.sede_id) abajo
+  const qConv = Database.from('convenios as conv')
+    .whereIn('conv.id', ids)
+    .select('conv.id', 'conv.nombre', 'conv.metodo_pago')
+  aplicarSede(qConv, 'conv.sede_id')
+  const convenios = new Map(((await qConv) as any[]).map((r) => [Number(r.id), r]))
+
+  // Comisiones del universo (con ANULADA) por convenio: ¿hay algo y está vivo?
+  // sede: aplicarSede(c.sede_id) abajo
+  const qCom = Database.from('comisiones as c')
+    .join('agentes_captacions as a', 'a.id', 'c.asesor_id')
+    .whereIn('c.convenio_id', ids)
+    .where('c.es_config', false)
+    .where('c.tipo_servicio', 'RTM')
+    .where('a.tipo', 'ASESOR_COMERCIAL')
+    .whereRaw('DATE(c.fecha_calculo) BETWEEN ? AND ?', [fechaInicio, fechaFin])
+    .select('c.convenio_id')
+    .select(Database.raw(`SUM(c.estado <> 'ANULADA') as vivas`))
+    .count('* as total')
+    .groupBy('c.convenio_id')
+  aplicarSede(qCom, 'c.sede_id')
+  const comisiones = new Map(((await qCom) as any[]).map((r) => [Number(r.convenio_id), r]))
+
+  const sinNadaPorPagar: Explicacion[] = []
+  const fuera: Explicacion[] = []
+  for (const id of ids) {
+    const c = convenios.get(id)
+    if (!c) {
+      fuera.push({ convenio_id: id, nombre: `convenio ${id}`, causa: 'no existe en esta sede' })
+      continue
+    }
+    const nombre = String(c.nombre ?? `convenio ${id}`)
+    const suTipo = tipoListadoDeMetodo(c.metodo_pago)
+    if (suTipo !== tipo) {
+      fuera.push({ convenio_id: id, nombre, causa: `es de la lista ${suTipo}` })
+      continue
+    }
+    const com = comisiones.get(id)
+    if (!com || Number(com.total) === 0) {
+      fuera.push({
+        convenio_id: id,
+        nombre,
+        causa: 'no tiene comisiones RTM de asesor comercial en el período',
+      })
+      continue
+    }
+    const causa: CausaFueraListado = Number(com.vivas) === 0 ? 'ANULADAS' : 'VALOR_CERO'
+    sinNadaPorPagar.push({ convenio_id: id, nombre, causa: TEXTO_CAUSA_FUERA_LISTADO[causa] })
+  }
+  return { sinNadaPorPagar, fuera }
+}
+
+export interface Explicacion {
+  convenio_id: number
+  nombre: string
+  causa: string
+}
+
+/** "A (causa); B (causa)". */
+export function textoExplicaciones(lista: Explicacion[]): string {
+  return lista.map((e) => `${e.nombre} (${e.causa})`).join('; ')
 }

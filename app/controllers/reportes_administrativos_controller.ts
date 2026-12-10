@@ -31,6 +31,7 @@ import {
 import { excluirSegundaVez, excluirSegundaVezSql } from '#services/segunda_vez_service'
 import { sqlConsecutivoDescuentoDelTurno } from '#services/consecutivo_descuento_service'
 import { tipoListadoDeMetodo } from '#services/consecutivo_listado_convenio_service'
+import { filasListadoConvenios, marcarEnListado } from '#services/listado_convenio_service'
 import { calcularPct, calcularSemaforo } from '#services/semaforo_service'
 import {
   COMERCIAL_POR_CONVENIO,
@@ -3752,6 +3753,13 @@ export default class ReportesAdministrativosController {
       tipoServicio: 'RTM',
       incluirIds: true,
     })
+    // Cada fila de Convenios dice si su convenio es una fila del "Listado PDF"
+    // (filasListadoConvenios: sin ANULADA y con valor > 0) y, si no, la causa:
+    // así chips, casillas y contador del front cuentan lo mismo que el PDF.
+    const conveniosConListado = marcarEnListado(
+      convenios,
+      await filasListadoConvenios(fechaInicio, fechaFin)
+    )
 
     return {
       fecha_inicio: fechaInicio,
@@ -3762,7 +3770,7 @@ export default class ReportesAdministrativosController {
       descuentos,
       comerciales,
       asesores_convenio: asesoresConvenio,
-      convenios,
+      convenios: conveniosConListado,
     }
   }
 

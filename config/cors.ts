@@ -81,6 +81,8 @@ const corsConfig = defineConfig({
     'x-listado-id',
     'x-consecutivo-desde',
     'x-consecutivo-hasta',
+    // Convenios pedidos sin nada que cancelar, omitidos del PDF.
+    'x-convenios-omitidos',
   ],
   credentials: true,
   maxAge: 90,
