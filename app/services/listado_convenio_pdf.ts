@@ -21,7 +21,9 @@
 // Determinista: se genera solo desde lo guardado en
 // liquidacion_convenio_listados (filas en su orden y con su número, y la
 // fecha, que también es la CreationDate del PDF), así que reimprimir da el
-// mismo archivo. Las filas NO se reordenan aquí: el orden es el de la foto.
+// mismo archivo. Las filas NO se reordenan aquí: el orden es el de la foto
+// (por número). En EFECTIVO se agrupan por asesor en el orden en que aparece
+// cada uno.
 
 import PDFDocument from 'pdfkit'
 import type { DateTime } from 'luxon'
@@ -395,7 +397,9 @@ class Dibujante {
 
 /**
  * Agrupa filas de efectivo por asesor principal (el de más turnos) SIN
- * reordenar: las filas ya vienen por asesor y convenio desde la foto.
+ * reordenar: las filas vienen por número desde la foto; un convenio agregado
+ * al final del período queda con su asesor (en el bloque donde apareció
+ * primero ese asesor).
  */
 function gruposPorAsesor(filas: ListadoConvenioFilaNumerada[]) {
   const grupos = new Map<string, ListadoConvenioFilaNumerada[]>()

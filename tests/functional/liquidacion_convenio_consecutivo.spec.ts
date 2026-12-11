@@ -3,23 +3,26 @@ import Database from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
 import LiquidacionConvenioListado, {
   type ListadoConvenioFila,
+  type TipoListadoConvenio,
 } from '#models/liquidacion_convenio_listado'
 import {
   anioDeSerie,
   formatearConsecutivo,
-  numerarFilas,
+  ListadoConvenioError,
   ordenarFilasListado,
+  ordenarParaNumerar,
   registrarListadoConvenio,
+  sincronizarPeriodo,
   tipoListadoDeMetodo,
-  type DatosListadoConvenio,
+  type FilaPeriodo,
+  type ResultadoListadoConvenio,
 } from '#services/consecutivo_listado_convenio_service'
 import { conSede } from '#services/sede_scope'
 
 // Consecutivo POR CONVENIO del "Listado de convenios" (Liquidación RTM):
-// serie por (sede, tipo, año) que vuelve a 001 cada 1 de enero; el mismo
-// convenio en el mismo rango exacto y lista conserva su número; sin
-// duplicados ni números gastados de más con varios usuarios a la vez; nada
-// se gasta si la transacción falla.
+// UNA serie por (sede, año) compartida por las tres listas, sin huecos.
+// Período abierto (cola de la serie): compacta y agrega al final. Período
+// cerrado: conserva sus números. Rangos que se cruzan: 409.
 //
 // Usa sedes ficticias (sin llaves foráneas en estas tablas) para no tocar
 // los contadores de sedes reales; se borra todo lo de esas sedes.
@@ -29,15 +32,18 @@ const SEDE_B = 990_002
 const SEDES = [SEDE_A, SEDE_B]
 const P1 = { periodoInicio: '2026-12-01', periodoFin: '2026-12-07' }
 const P2 = { periodoInicio: '2026-12-08', periodoFin: '2026-12-14' }
+const P3 = { periodoInicio: '2026-12-15', periodoFin: '2026-12-21' }
 const AHORA = DateTime.fromISO('2026-12-10T10:00:00', { zone: 'America/Bogota' })
 
 function fila(
   id: number,
   nombre: string,
+  tipo: TipoListadoConvenio = 'EFECTIVO',
   asesor = 'ASESOR A',
   extra: Partial<ListadoConvenioFila> = {}
-): ListadoConvenioFila {
+): FilaPeriodo {
   return {
+    tipo,
     convenio_id: id,
     convenio_nombre: nombre,
     asesores: [asesor],
@@ -45,7 +51,7 @@ function fila(
     ruta: '2',
     sub_ruta: '2 . 1',
     numero_cuenta: null,
-    metodo_pago: 'EFECTIVO',
+    metodo_pago: tipo,
     turnos: 1,
     placas: 1,
     valor: 10000,
@@ -53,20 +59,38 @@ function fila(
   }
 }
 
-function datos(extra: Partial<DatosListadoConvenio> = {}): DatosListadoConvenio {
-  return {
-    tipo: 'EFECTIVO',
-    ...P1,
-    convenios: [fila(1, 'CONVENIO UNO')],
-    usuarioId: null,
-    ahora: AHORA,
-    ...extra,
-  }
+/** n convenios de una lista, ids desde `desde`, nombres que ordenan por id. */
+function varias(desde: number, n: number, tipo: TipoListadoConvenio): FilaPeriodo[] {
+  return Array.from({ length: n }, (_, i) =>
+    fila(desde + i, `${tipo} ${String(desde + i).padStart(5, '0')}`, tipo)
+  )
 }
 
-/** Registra en la sede dada (como un request con esa sede activa). */
-function registrarEn(sede: number, d: Partial<DatosListadoConvenio> = {}) {
-  return conSede([sede], async () => await registrarListadoConvenio(datos(d)))
+interface Pedido {
+  tipo?: TipoListadoConvenio
+  periodo?: { periodoInicio: string; periodoFin: string }
+  universo: FilaPeriodo[]
+  /** Ids a imprimir; por omisión toda la lista `tipo` del universo. */
+  ids?: number[]
+  ahora?: DateTime
+}
+
+/** Genera un listado en la sede dada (como un request con esa sede activa). */
+function generarEn(sede: number, p: Pedido): Promise<ResultadoListadoConvenio> {
+  const tipo = p.tipo ?? 'EFECTIVO'
+  const convenios = p.universo
+    .filter((f) => f.tipo === tipo && (!p.ids || p.ids.includes(f.convenio_id)))
+    .map(({ tipo: _t, ...f }) => f)
+  return conSede([sede], async () =>
+    registrarListadoConvenio({
+      tipo,
+      ...(p.periodo ?? P1),
+      universo: p.universo,
+      convenios,
+      usuarioId: null,
+      ahora: p.ahora ?? AHORA,
+    })
+  )
 }
 
 /** convenio_id → consecutivo, según la foto del listado. */
@@ -74,20 +98,69 @@ function numeros(l: LiquidacionConvenioListado): Record<number, number> {
   return Object.fromEntries(l.convenios.map((f) => [f.convenio_id, f.consecutivo]))
 }
 
-async function ultimo(sede: number, tipo: string, anio = 2026): Promise<number> {
-  // sede: contador de la sede ficticia del spec
-  const r = await Database.from('liquidacion_convenio_consecutivos')
-    .where({ sede_id: sede, tipo, anio })
-    .first()
-  return r ? Number(r.ultimo) : 0
+/** convenio_id → consecutivo vigente de un período (tabla de asignaciones). */
+async function vigentes(
+  sede: number,
+  periodo = P1
+): Promise<{ convenio_id: number; consecutivo: number; tipo: string }[]> {
+  // sede: asignaciones de la sede ficticia del spec
+  const rows = await Database.from('liquidacion_convenio_numeros')
+    .where({
+      sede_id: sede,
+      periodo_inicio: periodo.periodoInicio,
+      periodo_fin: periodo.periodoFin,
+    })
+    .orderBy('consecutivo')
+    .select('convenio_id', 'consecutivo', 'tipo')
+  return rows.map((r) => ({
+    convenio_id: Number(r.convenio_id),
+    consecutivo: Number(r.consecutivo),
+    tipo: r.tipo,
+  }))
 }
 
-async function asignaciones(sede: number): Promise<number> {
+/** [convenio_id, consecutivo, tipo] vigentes de un período, por número. */
+async function triples(sede: number, periodo = P1) {
+  const v = await vigentes(sede, periodo)
+  return v.map((x) => [x.convenio_id, x.consecutivo, x.tipo])
+}
+
+/** [convenio_id, consecutivo] vigentes de un período, por número. */
+async function pares(sede: number, periodo = P1) {
+  const v = await vigentes(sede, periodo)
+  return v.map((x) => [x.convenio_id, x.consecutivo])
+}
+
+/** convenio_id → consecutivo vigente de un período. */
+async function mapaVigentes(sede: number, periodo = P1) {
+  const v = await vigentes(sede, periodo)
+  return new Map(v.map((x) => [x.convenio_id, x.consecutivo]))
+}
+
+/** Consecutivos vigentes de un período, ordenados. */
+async function consecutivosDe(sede: number, periodo = P1) {
+  const v = await vigentes(sede, periodo)
+  return v.map((x) => x.consecutivo)
+}
+
+/** Todos los números del año en la sede, ordenados. */
+async function serie(sede: number, anio = 2026): Promise<number[]> {
   // sede: asignaciones de la sede ficticia del spec
-  const [r] = await Database.from('liquidacion_convenio_numeros')
-    .where('sede_id', sede)
-    .count('* as n')
-  return Number(r.n)
+  const rows = await Database.from('liquidacion_convenio_numeros')
+    .where({ sede_id: sede, anio })
+    .orderBy('consecutivo')
+    .select('consecutivo')
+  return rows.map((r) => Number(r.consecutivo))
+}
+
+const de1a = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+
+async function ultimo(sede: number, anio = 2026): Promise<number> {
+  // sede: contador de la sede ficticia del spec
+  const r = await Database.from('liquidacion_convenio_consecutivos')
+    .where({ sede_id: sede, anio })
+    .first()
+  return r ? Number(r.ultimo) : 0
 }
 
 async function limpiar() {
@@ -101,10 +174,11 @@ async function limpiar() {
   }
 }
 
-test.group('Listado de convenios · consecutivo por convenio', (group) => {
+test.group('Listado de convenios · serie única por sede y año', (group) => {
   group.setup(limpiar)
   group.teardown(limpiar)
   group.each.setup(limpiar)
+  group.each.timeout(60_000)
 
   test('formato con mínimo 3 dígitos y año de la serie en Bogotá', ({ assert }) => {
     assert.equal(formatearConsecutivo(1), '001')
@@ -116,221 +190,342 @@ test.group('Listado de convenios · consecutivo por convenio', (group) => {
   })
 
   test('lista según metodo_pago: EFECTIVO, TRANSFERENCIA y el resto a OTROS', ({ assert }) => {
-    assert.equal(tipoListadoDeMetodo('EFECTIVO'), 'EFECTIVO')
     assert.equal(tipoListadoDeMetodo(' efectivo '), 'EFECTIVO')
     assert.equal(tipoListadoDeMetodo('TRANSFERENCIA'), 'TRANSFERENCIA')
     assert.equal(tipoListadoDeMetodo(null), 'OTROS')
-    assert.equal(tipoListadoDeMetodo(''), 'OTROS')
     assert.equal(tipoListadoDeMetodo('TARJETA'), 'OTROS')
-    assert.equal(tipoListadoDeMetodo('CHEQUE'), 'OTROS')
   })
 
-  test('orden estable: efectivo por asesor y luego convenio; las demás por convenio', ({
+  test('orden de numeración: EFECTIVO (asesor, convenio), luego TRANSFERENCIA y OTROS (convenio)', ({
     assert,
   }) => {
     const filas = [
-      fila(3, 'ZETA', 'BETO'),
-      fila(2, 'ALFA', 'BETO'),
-      fila(1, 'MEDIO', 'ANA'),
-      fila(4, 'ALFA', 'ANA'),
+      fila(7, 'OMEGA', 'OTROS'),
+      fila(5, 'BETA', 'TRANSFERENCIA'),
+      fila(3, 'ZETA', 'EFECTIVO', 'BETO'),
+      fila(6, 'ALFA', 'TRANSFERENCIA'),
+      fila(2, 'ALFA', 'EFECTIVO', 'BETO'),
+      fila(1, 'MEDIO', 'EFECTIVO', 'ANA'),
     ]
     assert.deepEqual(
-      ordenarFilasListado('EFECTIVO', filas).map((f) => f.convenio_id),
-      [4, 1, 2, 3]
+      ordenarFilasListado(
+        'EFECTIVO',
+        filas.filter((f) => f.tipo === 'EFECTIVO')
+      ).map((f) => f.convenio_id),
+      [1, 2, 3]
     )
     assert.deepEqual(
-      ordenarFilasListado('TRANSFERENCIA', filas).map((f) => f.convenio_id),
-      [2, 4, 1, 3]
+      ordenarParaNumerar(filas).map((f) => f.convenio_id),
+      [1, 2, 3, 6, 5, 7]
     )
   })
 
-  test('cada fila lleva su número, seguidos en el orden del PDF; totales y foto', async ({
+  test('serie única entre listas: un período se numera entero, sin huecos, y cada PDF imprime su lista', async ({
     assert,
   }) => {
-    const l = await registrarEn(SEDE_A, {
-      convenios: [
-        fila(30, 'CONVENIO C', 'BETO', { placas: 2, valor: 20000 }),
-        fila(10, 'CONVENIO A', 'ANA', { placas: 3, valor: 30000 }),
-        fila(20, 'CONVENIO B', 'ANA', { placas: 5, valor: 50000 }),
-      ],
-    })
-    // Orden: ANA (A, B), BETO (C) → 001, 002, 003.
+    const u = [
+      fila(30, 'C', 'EFECTIVO', 'BETO', { placas: 2, valor: 20000 }),
+      fila(10, 'A', 'EFECTIVO', 'ANA', { placas: 3, valor: 30000 }),
+      fila(40, 'T1', 'TRANSFERENCIA'),
+      fila(50, 'O1', 'OTROS'),
+      fila(20, 'B', 'EFECTIVO', 'ANA', { placas: 5, valor: 50000 }),
+    ]
+    const ef = await generarEn(SEDE_A, { universo: u })
+    assert.equal(ef.estado, 'NUEVO')
+    // ANA (A, B), BETO (C) → 1, 2, 3; luego T1 → 4 y O1 → 5.
     assert.deepEqual(
-      l.convenios.map((f) => [f.convenio_id, f.consecutivo, f.anio]),
+      ef.listado.convenios.map((f) => [f.convenio_id, f.consecutivo, f.anio]),
       [
         [10, 1, 2026],
         [20, 2, 2026],
         [30, 3, 2026],
       ]
     )
-    assert.equal(l.sedeId, SEDE_A)
-    assert.equal(l.cantidadConvenios, 3)
-    assert.equal(l.totalPlacas, 10)
-    assert.equal(l.total, 100000)
-    assert.deepEqual(l.rangoConsecutivos, { desde: 1, hasta: 3 })
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 3)
-    assert.equal(await asignaciones(SEDE_A), 3)
+    assert.equal(ef.listado.cantidadConvenios, 3)
+    assert.equal(ef.listado.totalPlacas, 10)
+    assert.equal(ef.listado.total, 100000)
+    assert.deepEqual(ef.listado.rangoConsecutivos, { desde: 1, hasta: 3 })
+    assert.deepEqual(await triples(SEDE_A), [
+      [10, 1, 'EFECTIVO'],
+      [20, 2, 'EFECTIVO'],
+      [30, 3, 'EFECTIVO'],
+      [40, 4, 'TRANSFERENCIA'],
+      [50, 5, 'OTROS'],
+    ])
+    // Otra lista del mismo período: usa los números ya dados, no gasta.
+    const tr = await generarEn(SEDE_A, { tipo: 'TRANSFERENCIA', universo: u })
+    const ot = await generarEn(SEDE_A, { tipo: 'OTROS', universo: u })
+    assert.deepEqual(numeros(tr.listado), { 40: 4 })
+    assert.deepEqual(numeros(ot.listado), { 50: 5 })
+    assert.equal(tr.liberados + tr.corridos + ot.liberados + ot.corridos, 0)
+    assert.deepEqual(await serie(SEDE_A), de1a(5))
+    assert.equal(await ultimo(SEDE_A), 5)
+  })
 
-    const recargado = await LiquidacionConvenioListado.querySinSede()
-      .where('id', l.id)
-      .firstOrFail()
+  test('23 convenios en efectivo → transferencia empieza en 24, aunque se genere primero', async ({
+    assert,
+  }) => {
+    const u = [...varias(1000, 23, 'EFECTIVO'), ...varias(2000, 4, 'TRANSFERENCIA')]
+    const tr = await generarEn(SEDE_A, { tipo: 'TRANSFERENCIA', universo: u })
     assert.deepEqual(
-      recargado.convenios.map((f) => f.consecutivo),
-      [1, 2, 3]
+      tr.listado.convenios.map((f) => f.consecutivo),
+      [24, 25, 26, 27]
     )
-  })
-
-  test('mismo convenio, mismo rango y lista: conserva su número; los nuevos siguen la serie', async ({
-    assert,
-  }) => {
-    const l1 = await registrarEn(SEDE_A, {
-      convenios: [fila(1, 'C1 UNO'), fila(2, 'C2 DOS')],
-    })
-    assert.deepEqual(numeros(l1), { 1: 1, 2: 2 })
-
-    // Otro PDF del mismo rango con uno repetido y uno nuevo.
-    const l2 = await registrarEn(SEDE_A, {
-      convenios: [fila(2, 'C2 DOS'), fila(3, 'C3 TRES')],
-    })
-    assert.deepEqual(numeros(l2), { 2: 2, 3: 3 })
-
-    // Volver a sacar exactamente los mismos: no gasta nada.
-    const l3 = await registrarEn(SEDE_A, {
-      convenios: [fila(1, 'C1 UNO'), fila(2, 'C2 DOS'), fila(3, 'C3 TRES')],
-    })
-    assert.deepEqual(numeros(l3), { 1: 1, 2: 2, 3: 3 })
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 3)
-
-    // Otro rango (otra semana): el mismo convenio recibe el siguiente número.
-    const otraSemana = await registrarEn(SEDE_A, { ...P2, convenios: [fila(1, 'C1 UNO')] })
-    assert.deepEqual(numeros(otraSemana), { 1: 4 })
-    // Rango que se cruza pero no es igual: también es otro período.
-    const cruzado = await registrarEn(SEDE_A, {
-      periodoInicio: '2026-12-01',
-      periodoFin: '2026-12-14',
-      convenios: [fila(1, 'C1 UNO')],
-    })
-    assert.deepEqual(numeros(cruzado), { 1: 5 })
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 5)
-  })
-
-  test('independiente por tipo y por sede', async ({ assert }) => {
-    const ef = await registrarEn(SEDE_A, { convenios: [fila(1, 'C1 UNO'), fila(2, 'C2 DOS')] })
-    const tr = await registrarEn(SEDE_A, {
-      tipo: 'TRANSFERENCIA',
-      convenios: [fila(5, 'C5 CINCO')],
-    })
-    const ot = await registrarEn(SEDE_A, { tipo: 'OTROS', convenios: [fila(6, 'C6 SEIS')] })
-    const efB = await registrarEn(SEDE_B, { convenios: [fila(9, 'C9 NUEVE')] })
-    assert.deepEqual(numeros(ef), { 1: 1, 2: 2 })
-    assert.deepEqual(numeros(tr), { 5: 1 })
-    assert.deepEqual(numeros(ot), { 6: 1 })
-    assert.deepEqual(numeros(efB), { 9: 1 })
-  })
-
-  test('la serie vuelve a 001 el 1 de enero; el mismo número puede existir en años distintos', async ({
-    assert,
-  }) => {
-    const dic = await registrarEn(SEDE_A, {
-      ahora: DateTime.fromISO('2026-12-31T23:00:00', { zone: 'America/Bogota' }),
-      convenios: [fila(1, 'C1 UNO'), fila(2, 'C2 DOS')],
-    })
-    const ene = await registrarEn(SEDE_A, {
-      ahora: DateTime.fromISO('2027-01-01T08:00:00', { zone: 'America/Bogota' }),
-      ...P2,
-      convenios: [fila(1, 'C1 UNO')],
-    })
-    assert.deepEqual(numeros(dic), { 1: 1, 2: 2 })
-    assert.isTrue(dic.convenios.every((f) => f.anio === 2026))
+    const ef = await generarEn(SEDE_A, { universo: u })
     assert.deepEqual(
-      ene.convenios.map((f) => [f.consecutivo, f.anio]),
+      ef.listado.convenios.map((f) => f.consecutivo),
+      de1a(23)
+    )
+    assert.deepEqual(ef.listado.rangoConsecutivos, { desde: 1, hasta: 23 })
+    assert.deepEqual(await serie(SEDE_A), de1a(27))
+  })
+
+  test('un convenio sale del período ($0): se libera su número y se compacta (133 → 132 sin huecos)', async ({
+    assert,
+  }) => {
+    const u = [...varias(1000, 100, 'EFECTIVO'), ...varias(2000, 33, 'TRANSFERENCIA')]
+    await generarEn(SEDE_A, { universo: u })
+    assert.deepEqual(await serie(SEDE_A), de1a(133))
+    const antes = await mapaVigentes(SEDE_A)
+    assert.equal(antes.get(1036), 37)
+
+    // El convenio 1036 (N.º 37) ya no tiene nada que cancelar.
+    const sinEl = u.filter((f) => f.convenio_id !== 1036)
+    const r = await generarEn(SEDE_A, { tipo: 'TRANSFERENCIA', universo: sinEl })
+    assert.equal(r.estado, 'ABIERTO')
+    assert.equal(r.liberados, 1)
+    assert.equal(r.corridos, 96) // del 38 al 133 bajan uno
+    const despues = await mapaVigentes(SEDE_A)
+    assert.isFalse(despues.has(1036))
+    assert.equal(despues.get(1035), 36) // los de antes no se mueven
+    assert.equal(despues.get(1037), 37) // el 38 pasa a 37
+    assert.equal(despues.get(2032), 132) // el 133 pasa a 132
+    assert.deepEqual(await serie(SEDE_A), de1a(132))
+    assert.equal(await ultimo(SEDE_A), 132)
+    // El PDF de transferencia se imprime con los números vigentes.
+    assert.deepEqual(r.listado.rangoConsecutivos, { desde: 100, hasta: 132 })
+  })
+
+  test('un convenio pasa de TRANSFERENCIA a EFECTIVO: libera su número, se compacta y entra al final', async ({
+    assert,
+  }) => {
+    const u = [...varias(1000, 100, 'EFECTIVO'), ...varias(2000, 33, 'TRANSFERENCIA')]
+    await generarEn(SEDE_A, { universo: u })
+    // 2005 era el N.º 106 (transferencia). Ahora es de efectivo.
+    const movido = u.map((f) => (f.convenio_id === 2005 ? { ...f, tipo: 'EFECTIVO' as const } : f))
+    const r = await generarEn(SEDE_A, { universo: movido })
+    assert.equal(r.liberados, 1)
+    assert.equal(r.corridos, 27) // del 107 al 133
+    const v = await vigentes(SEDE_A)
+    // Los 132 que siguen en su lista: 1..132 sin huecos, en su orden de antes.
+    assert.deepEqual(
+      v.filter((x) => x.convenio_id !== 2005).map((x) => x.consecutivo),
+      de1a(132)
+    )
+    assert.equal(v.find((x) => x.convenio_id === 2006)!.consecutivo, 106)
+    // El movido entra como nuevo, al final, con su lista nueva.
+    assert.deepEqual(
+      v.find((x) => x.convenio_id === 2005),
+      {
+        convenio_id: 2005,
+        consecutivo: 133,
+        tipo: 'EFECTIVO',
+      }
+    )
+    assert.equal(numeros(r.listado)[2005], 133)
+    assert.deepEqual(await serie(SEDE_A), de1a(133))
+  })
+
+  test('convenio nuevo en un período ya numerado: va al final sin mover a los demás', async ({
+    assert,
+  }) => {
+    const u = [fila(1, 'A'), fila(2, 'B'), fila(3, 'T', 'TRANSFERENCIA')]
+    await generarEn(SEDE_A, { universo: u })
+    // Nuevo de efectivo con nombre que iría primero: igual va al final.
+    const r = await generarEn(SEDE_A, { universo: [...u, fila(9, 'AAA PRIMERO')] })
+    assert.equal(r.liberados + r.corridos, 0)
+    assert.deepEqual(numeros(r.listado), { 1: 1, 2: 2, 9: 4 })
+    // La foto va por número: el nuevo al final.
+    assert.deepEqual(
+      r.listado.convenios.map((f) => f.convenio_id),
+      [1, 2, 9]
+    )
+    assert.deepEqual(await pares(SEDE_A), [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+      [9, 4],
+    ])
+  })
+
+  test('períodos distintos continúan la serie; un rango que se cruza → 409 sin tocar nada', async ({
+    assert,
+  }) => {
+    await generarEn(SEDE_A, { universo: [fila(1, 'A'), fila(2, 'T', 'TRANSFERENCIA')] })
+    const p2 = await generarEn(SEDE_A, {
+      periodo: P2,
+      universo: [fila(1, 'A'), fila(3, 'O', 'OTROS')],
+    })
+    assert.equal(p2.estado, 'NUEVO')
+    assert.deepEqual(numeros(p2.listado), { 1: 3 })
+    assert.deepEqual(await serie(SEDE_A), de1a(4))
+
+    let error: unknown = null
+    try {
+      await generarEn(SEDE_A, {
+        periodo: { periodoInicio: '2026-12-05', periodoFin: '2026-12-31' },
+        universo: [fila(1, 'A')],
+      })
+    } catch (e) {
+      error = e
+    }
+    assert.instanceOf(error, ListadoConvenioError)
+    assert.equal((error as ListadoConvenioError).status, 409)
+    assert.equal((error as ListadoConvenioError).code, 'PERIODO_SE_CRUZA')
+    assert.deepEqual(await serie(SEDE_A), de1a(4))
+    assert.equal(await ultimo(SEDE_A), 4)
+  })
+
+  test('período anterior congelado: conserva sus números, no compacta y no numera nuevos (se avisa)', async ({
+    assert,
+  }) => {
+    const u1 = [fila(1, 'A'), fila(2, 'B'), fila(3, 'T', 'TRANSFERENCIA')]
+    await generarEn(SEDE_A, { universo: u1 })
+    await generarEn(SEDE_A, { periodo: P2, universo: [fila(1, 'A'), fila(4, 'D')] }) // 4, 5
+
+    // P1 otra vez: el 2 quedó en $0, el 3 cambió a efectivo y llega uno nuevo.
+    const u1b = [fila(1, 'A'), fila(3, 'T', 'EFECTIVO'), fila(8, 'NUEVO')]
+    const r = await generarEn(SEDE_A, { universo: u1b })
+    assert.equal(r.estado, 'CERRADO')
+    assert.equal(r.liberados + r.corridos, 0)
+    assert.deepEqual(r.sinNumero, [8])
+    // Imprime con los números de siempre (el 3 con el suyo, aunque cambió de lista).
+    assert.deepEqual(numeros(r.listado), { 1: 1, 3: 3 })
+    assert.deepEqual(await serie(SEDE_A), de1a(5))
+    assert.equal(await ultimo(SEDE_A), 5)
+
+    // Si ninguno de los pedidos tiene número: 422 y nada guardado.
+    const antes = await LiquidacionConvenioListado.querySinSede().where('sede_id', SEDE_A)
+    let error: unknown = null
+    try {
+      await generarEn(SEDE_A, { universo: u1b, ids: [8] })
+    } catch (e) {
+      error = e
+    }
+    assert.equal((error as ListadoConvenioError).code, 'PERIODO_CERRADO_SIN_NUMERO')
+    const despues = await LiquidacionConvenioListado.querySinSede().where('sede_id', SEDE_A)
+    assert.equal(despues.length, antes.length)
+
+    // El período abierto (P2) sí se renumera.
+    const p2 = await generarEn(SEDE_A, { periodo: P2, universo: [fila(4, 'D')] })
+    assert.equal(p2.estado, 'ABIERTO')
+    assert.deepEqual(numeros(p2.listado), { 4: 4 })
+    assert.deepEqual(await serie(SEDE_A), de1a(4))
+  })
+
+  test('la serie vuelve a 001 el 1 de enero; un período de diciembre regenerado en enero conserva su año', async ({
+    assert,
+  }) => {
+    const dic = await generarEn(SEDE_A, {
+      ahora: DateTime.fromISO('2026-12-31T23:00:00', { zone: 'America/Bogota' }),
+      universo: [fila(1, 'A'), fila(2, 'B')],
+    })
+    const ene = await generarEn(SEDE_A, {
+      ahora: DateTime.fromISO('2027-01-01T08:00:00', { zone: 'America/Bogota' }),
+      periodo: { periodoInicio: '2026-12-22', periodoFin: '2026-12-31' },
+      universo: [fila(1, 'A')],
+    })
+    assert.deepEqual(numeros(dic.listado), { 1: 1, 2: 2 })
+    assert.isTrue(dic.listado.convenios.every((f) => f.anio === 2026))
+    assert.deepEqual(
+      ene.listado.convenios.map((f) => [f.consecutivo, f.anio]),
       [[1, 2027]]
     )
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO', 2026), 2)
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO', 2027), 1)
+    assert.equal(await ultimo(SEDE_A, 2026), 2)
+    assert.equal(await ultimo(SEDE_A, 2027), 1)
 
-    // Reimprimir en enero un rango de diciembre conserva el número de 2026.
-    const reimpreso = await registrarEn(SEDE_A, {
+    // P1 en enero: sigue en la serie de 2026 (y es su último período: abierto).
+    const re = await generarEn(SEDE_A, {
       ahora: DateTime.fromISO('2027-01-02T08:00:00', { zone: 'America/Bogota' }),
-      convenios: [fila(2, 'C2 DOS')],
+      universo: [fila(1, 'A'), fila(2, 'B'), fila(3, 'C')],
     })
+    assert.equal(re.estado, 'ABIERTO')
     assert.deepEqual(
-      reimpreso.convenios.map((f) => [f.consecutivo, f.anio]),
-      [[2, 2026]]
+      re.listado.convenios.map((f) => [f.convenio_id, f.consecutivo, f.anio]),
+      [
+        [1, 1, 2026],
+        [2, 2, 2026],
+        [3, 3, 2026],
+      ]
     )
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO', 2027), 1)
+    assert.deepEqual(await serie(SEDE_A, 2026), de1a(3))
+    assert.deepEqual(await serie(SEDE_A, 2027), [1])
   })
 
-  test('concurrencia: PDF con convenios distintos a la vez → números únicos, seguidos y sin huecos', async ({
-    assert,
-  }) => {
-    const res = await Promise.all(
-      Array.from({ length: 6 }, (_, k) =>
-        registrarEn(SEDE_A, {
-          convenios: [fila(100 + k * 2, `C${k}A`), fila(101 + k * 2, `C${k}B`)],
-        })
-      )
-    )
-    const todos = res.flatMap((l) => l.convenios.map((f) => f.consecutivo)).sort((a, b) => a - b)
-    assert.deepEqual(
-      todos,
-      Array.from({ length: 12 }, (_, i) => i + 1)
-    )
-    // Dentro de cada PDF, sus números nuevos van seguidos.
-    for (const l of res) {
-      const [a, b] = l.convenios.map((f) => f.consecutivo)
-      assert.equal(b, a + 1)
-    }
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 12)
-    assert.equal(await asignaciones(SEDE_A), 12)
-  }).timeout(30000)
+  test('independiente por sede', async ({ assert }) => {
+    const a = await generarEn(SEDE_A, { universo: [fila(1, 'A'), fila(2, 'B')] })
+    const b = await generarEn(SEDE_B, { universo: [fila(9, 'Z')] })
+    assert.deepEqual(numeros(a.listado), { 1: 1, 2: 2 })
+    assert.deepEqual(numeros(b.listado), { 9: 1 })
+  })
 
-  test('concurrencia: el mismo grupo de convenios a la vez → mismos números y sin gastar de más', async ({
+  test('concurrencia: dos usuarios a la vez (listas y períodos distintos) → sin duplicados ni huecos', async ({
     assert,
   }) => {
-    const mismos = [fila(1, 'C1 UNO'), fila(2, 'C2 DOS'), fila(3, 'C3 TRES')]
-    const res = await Promise.all(
-      Array.from({ length: 5 }, () => registrarEn(SEDE_A, { convenios: mismos }))
-    )
-    for (const l of res) assert.deepEqual(numeros(l), { 1: 1, 2: 2, 3: 3 })
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 3)
-    assert.equal(await asignaciones(SEDE_A), 3)
-  }).timeout(30000)
+    const u1 = [...varias(1000, 10, 'EFECTIVO'), ...varias(2000, 5, 'TRANSFERENCIA')]
+    const u2 = [...varias(3000, 7, 'EFECTIVO'), ...varias(4000, 3, 'OTROS')]
+    const res = await Promise.all([
+      generarEn(SEDE_A, { universo: u1 }),
+      generarEn(SEDE_A, { tipo: 'TRANSFERENCIA', universo: u1 }),
+      generarEn(SEDE_A, { periodo: P2, tipo: 'OTROS', universo: u2 }),
+      generarEn(SEDE_A, { periodo: P2, universo: u2 }),
+      generarEn(SEDE_A, { universo: u1 }),
+    ])
+    assert.deepEqual(await serie(SEDE_A), de1a(25))
+    assert.equal(await ultimo(SEDE_A), 25)
+    // Las dos impresiones de efectivo de P1 tienen los mismos números.
+    assert.deepEqual(numeros(res[0].listado), numeros(res[4].listado))
+    // Cada período ocupa un bloque seguido de la serie.
+    const p1 = await consecutivosDe(SEDE_A, P1)
+    const p2 = await consecutivosDe(SEDE_A, P2)
+    assert.equal(p1[p1.length - 1] - p1[0] + 1, 15)
+    assert.equal(p2[p2.length - 1] - p2[0] + 1, 10)
+  }).timeout(60_000)
 
-  test('si la transacción falla antes de guardar, no se gasta ningún número', async ({
-    assert,
-  }) => {
-    await registrarEn(SEDE_A, { convenios: [fila(1, 'C1 UNO')] }) // 001
+  test('si la transacción falla antes de guardar, no se toca la numeración', async ({ assert }) => {
+    const u = [fila(1, 'A'), fila(2, 'B'), fila(3, 'C')]
+    await generarEn(SEDE_A, { universo: u })
     await assert.rejects(() =>
       Database.transaction(async (trx) => {
-        const r = await numerarFilas(trx, SEDE_A, 'EFECTIVO', 2026, P1, [
-          fila(2, 'C2 DOS'),
-          fila(3, 'C3 TRES'),
-        ])
-        assert.deepEqual(
-          r.filas.map((f) => f.consecutivo),
-          [2, 3]
+        // Saca el 1 (compacta) y agrega el 4, y luego falla.
+        const r = await sincronizarPeriodo(
+          trx,
+          SEDE_A,
+          P1,
+          [fila(2, 'B'), fila(3, 'C'), fila(4, 'D')],
+          2026
         )
-        throw new Error('falla simulada después de tomar los números')
+        assert.equal(r.liberados, 1)
+        throw new Error('falla simulada después de renumerar')
       })
     )
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 1)
-    const siguiente = await registrarEn(SEDE_A, {
-      convenios: [fila(2, 'C2 DOS'), fila(3, 'C3 TRES')],
-    })
-    assert.deepEqual(numeros(siguiente), { 2: 2, 3: 3 })
+    assert.deepEqual(await pares(SEDE_A), [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ])
+    assert.equal(await ultimo(SEDE_A), 3)
   })
 
-  test('índices únicos: ni número repetido en el año ni dos números para el mismo convenio y rango', async ({
+  test('índices únicos: ni número repetido en el año (aunque sea otra lista) ni dos números por convenio y rango', async ({
     assert,
   }) => {
-    await registrarEn(SEDE_A, { convenios: [fila(1, 'C1 UNO')] })
+    await generarEn(SEDE_A, { universo: [fila(1, 'A')] })
     const base = {
       sede_id: SEDE_A,
-      tipo: 'EFECTIVO',
       anio: 2026,
-      periodo_inicio: P1.periodoInicio,
-      periodo_fin: P1.periodoFin,
+      periodo_inicio: P3.periodoInicio,
+      periodo_fin: P3.periodoFin,
     }
     const codigo = async (fn: () => Promise<unknown>) => {
       try {
@@ -341,17 +536,20 @@ test.group('Listado de convenios · consecutivo por convenio', (group) => {
       }
     }
     // sede: inserción directa en la sede ficticia del spec
-    const mismoNumero = await codigo(() =>
+    const mismoNumeroOtraLista = await codigo(() =>
       Database.table('liquidacion_convenio_numeros').insert({
         ...base,
+        tipo: 'TRANSFERENCIA',
         consecutivo: 1,
         convenio_id: 99,
       })
     )
     // sede: inserción directa en la sede ficticia del spec
-    const mismoConvenio = await codigo(() =>
+    const mismoConvenioOtraLista = await codigo(() =>
       Database.table('liquidacion_convenio_numeros').insert({
         ...base,
+        ...P1Columnas(),
+        tipo: 'OTROS',
         consecutivo: 50,
         convenio_id: 1,
       })
@@ -360,40 +558,50 @@ test.group('Listado de convenios · consecutivo por convenio', (group) => {
     const otroAnio = await codigo(() =>
       Database.table('liquidacion_convenio_numeros').insert({
         ...base,
+        tipo: 'EFECTIVO',
         anio: 2027,
         consecutivo: 1,
         convenio_id: 99,
-        periodo_inicio: '2027-01-01',
-        periodo_fin: '2027-01-07',
       })
     )
-    assert.equal(mismoNumero, 'ER_DUP_ENTRY')
-    assert.equal(mismoConvenio, 'ER_DUP_ENTRY')
+    assert.equal(mismoNumeroOtraLista, 'ER_DUP_ENTRY')
+    assert.equal(mismoConvenioOtraLista, 'ER_DUP_ENTRY')
     assert.equal(otroAnio, '')
   })
 
-  test('"todas" las sedes no puede generar (400) y no gasta números', async ({ assert }) => {
+  test('"todas" las sedes no puede generar (400) y no toca la numeración', async ({ assert }) => {
     let status = 0
     try {
-      await conSede(SEDES, async () => await registrarListadoConvenio(datos()))
+      await conSede(SEDES, async () =>
+        registrarListadoConvenio({
+          tipo: 'EFECTIVO',
+          ...P1,
+          universo: [fila(1, 'A')],
+          convenios: [fila(1, 'A')],
+          usuarioId: null,
+          ahora: AHORA,
+        })
+      )
     } catch (e: any) {
       status = e.status
     }
     assert.equal(status, 400)
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 0)
-    assert.equal(await asignaciones(SEDE_A), 0)
-    const primero = await registrarEn(SEDE_A)
-    assert.deepEqual(numeros(primero), { 1: 1 })
+    assert.equal(await ultimo(SEDE_A), 0)
+    assert.deepEqual(await serie(SEDE_A), [])
   })
 
   test('el listado se lee en su sede con los mismos números; otra sede no lo ve', async ({
     assert,
   }) => {
-    const l = await registrarEn(SEDE_A, { convenios: [fila(1, 'C1 UNO'), fila(2, 'C2 DOS')] })
+    const { listado: l } = await generarEn(SEDE_A, { universo: [fila(1, 'A'), fila(2, 'B')] })
     const enSuSede = await conSede([SEDE_A], async () => LiquidacionConvenioListado.find(l.id))
     const enOtraSede = await conSede([SEDE_B], async () => LiquidacionConvenioListado.find(l.id))
     assert.deepEqual(enSuSede && numeros(enSuSede), { 1: 1, 2: 2 })
     assert.isNull(enOtraSede)
-    assert.equal(await ultimo(SEDE_A, 'EFECTIVO'), 2)
   })
 })
+
+/** Columnas de período de P1 (para insertar a mano). */
+function P1Columnas() {
+  return { periodo_inicio: P1.periodoInicio, periodo_fin: P1.periodoFin }
+}

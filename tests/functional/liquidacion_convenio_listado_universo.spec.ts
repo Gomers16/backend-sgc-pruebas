@@ -274,7 +274,7 @@ test.group('Listado PDF de convenios: mismo universo que la tabla', (group) => {
     // sede: contador de la sede temporal del spec
     const contador = async () => {
       const r = await Database.from('liquidacion_convenio_consecutivos')
-        .where({ sede_id: sede, tipo: 'TRANSFERENCIA' })
+        .where({ sede_id: sede })
         .sum('ultimo as u')
         .first()
       return Number(r?.u) || 0

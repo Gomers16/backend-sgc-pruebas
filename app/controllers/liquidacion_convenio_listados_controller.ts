@@ -4,19 +4,24 @@
 //
 //   POST /api/reportes-admin/liquidacion-rtm/convenios-listado/pdf
 //        { fecha_inicio, fecha_fin, tipo, convenio_ids? }
-//        Genera un PDF NUEVO. Cada fila (convenio) lleva su consecutivo: se
-//        reutiliza el que ya tenga en ese rango exacto y lista; los demás
-//        toman los siguientes de la serie (sede, tipo, año).
+//        Genera un PDF NUEVO. Antes numera el período entero (las tres
+//        listas) en la serie única (sede, año): ver
+//        consecutivo_listado_convenio_service.ts (período abierto se
+//        compacta y agrega al final; cerrado conserva sus números).
 //        Sin convenio_ids → toda la lista de ese tipo en el período.
-//        Respuesta: X-Listado-Id, X-Consecutivo-Desde, X-Consecutivo-Hasta y,
-//        si se pidieron convenios de la lista sin nada que cancelar (todas
-//        sus comisiones ANULADAS o $0), X-Convenios-Omitidos (ids). Un id de
-//        otra lista, sin comisiones o de otra sede → 422 con nombre y causa.
+//        Respuesta: X-Listado-Id, X-Consecutivo-Desde/Hasta (mínimo y máximo
+//        del PDF) y, cuando aplica: X-Convenios-Omitidos (pedidos de la lista
+//        sin nada que cancelar), X-Consecutivos-Liberados y
+//        X-Consecutivos-Corridos (renumeración del período), X-Periodo-Cerrado
+//        y X-Convenios-Sin-Numero (nuevos en un período cerrado: no se
+//        imprimen). Un id de otra lista, sin comisiones o de otra sede → 422
+//        con nombre y causa; rango que se cruza con otro ya numerado → 409.
 //   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/:id/pdf
-//   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/reimprimir?tipo=&consecutivo=&anio=
+//   GET  /api/reportes-admin/liquidacion-rtm/convenios-listado/reimprimir?consecutivo=&anio=&tipo=
 //        Reimprimen desde la foto guardada: mismo PDF, mismos números, no
-//        gastan. Por número: el PDF más reciente que contiene esa fila
-//        (anio por defecto: el actual).
+//        tocan la numeración. Por número: el PDF más reciente que imprimió
+//        ese número (anio por defecto: el actual; tipo opcional, filtra la
+//        lista). Prefiere el del convenio que hoy tiene ese número.
 //
 // Generar y reimprimir por número exigen una sede concreta: con "todas" →
 // 400 antes de consultar o de tomar números.
@@ -29,6 +34,7 @@ import {
   anioDeSerie,
   esTipoListadoConvenio,
   formatearConsecutivo,
+  ListadoConvenioError,
   registrarListadoConvenio,
   ZONA_LISTADO,
 } from '#services/consecutivo_listado_convenio_service'
@@ -143,18 +149,34 @@ export default class LiquidacionConvenioListadosController {
       })
     }
 
-    const creado = await registrarListadoConvenio({
-      tipo,
-      periodoInicio: fechaInicio,
-      periodoFin: fechaFin,
-      convenios: elegidas.map(({ tipo: _tipo, ...fila }) => fila),
-      usuarioId: auth.user?.id ?? null,
-    })
+    let creado
+    try {
+      creado = await registrarListadoConvenio({
+        tipo,
+        periodoInicio: fechaInicio,
+        periodoFin: fechaFin,
+        // El período entero (las tres listas) decide la numeración.
+        universo: filas,
+        convenios: elegidas.map(({ tipo: _tipo, ...fila }) => fila),
+        usuarioId: auth.user?.id ?? null,
+      })
+    } catch (e) {
+      if (e instanceof ListadoConvenioError) {
+        return response.status(e.status).send({ code: e.code, message: e.message, ...e.extra })
+      }
+      throw e
+    }
     // Se imprime desde lo guardado: el mismo camino que la reimpresión.
-    const guardado = await LiquidacionConvenioListado.findOrFail(creado.id)
-    // Expuesto al front por config/cors.ts (exposeHeaders).
+    const guardado = await LiquidacionConvenioListado.findOrFail(creado.listado.id)
+    // Expuestos al front por config/cors.ts (exposeHeaders).
     if (omitidos.length) {
       response.header('X-Convenios-Omitidos', omitidos.map((e) => e.convenio_id).join(','))
+    }
+    if (creado.liberados) response.header('X-Consecutivos-Liberados', String(creado.liberados))
+    if (creado.corridos) response.header('X-Consecutivos-Corridos', String(creado.corridos))
+    if (creado.estado === 'CERRADO') response.header('X-Periodo-Cerrado', '1')
+    if (creado.sinNumero.length) {
+      response.header('X-Convenios-Sin-Numero', creado.sinNumero.join(','))
     }
     return enviarPdf(response, guardado)
   }
@@ -169,16 +191,17 @@ export default class LiquidacionConvenioListadosController {
   }
 
   public async reimprimir({ request, response }: HttpContext) {
-    // (tipo, año, consecutivo) solo identifican una fila dentro de UNA sede.
+    // (año, consecutivo) solo identifican una fila dentro de UNA sede.
     const sedeId = sedeParaEscritura()
-    const tipo = request.input('tipo')
+    const tipoRaw = request.input('tipo')
+    const tipo = tipoRaw === undefined || tipoRaw === null || tipoRaw === '' ? null : tipoRaw
     const consecutivo = Number(request.input('consecutivo'))
     const anioRaw = request.input('anio')
     const anio =
       anioRaw === undefined || anioRaw === null || anioRaw === ''
         ? anioDeSerie(DateTime.now())
         : Number(anioRaw)
-    if (!esTipoListadoConvenio(tipo)) {
+    if (tipo !== null && !esTipoListadoConvenio(tipo)) {
       return response.badRequest({ message: 'tipo debe ser EFECTIVO, TRANSFERENCIA u OTROS' })
     }
     if (!Number.isInteger(consecutivo) || consecutivo <= 0) {
@@ -188,32 +211,30 @@ export default class LiquidacionConvenioListadosController {
       return response.badRequest({ message: 'anio inválido' })
     }
 
+    // Convenio que HOY tiene ese número (puede no tenerlo nadie: liberado).
     // sede: la sede de escritura del request (sedeParaEscritura)
     const q = Database.from('liquidacion_convenio_numeros')
-      .where({ tipo, anio, consecutivo })
-      .select('sede_id', 'convenio_id')
-      .select(Database.raw(`DATE_FORMAT(periodo_inicio, '%Y-%m-%d') as periodo_inicio`))
-      .select(Database.raw(`DATE_FORMAT(periodo_fin, '%Y-%m-%d') as periodo_fin`))
+      .where({ anio, consecutivo })
+      .select('convenio_id')
     if (sedeId) q.where('sede_id', sedeId)
     const asignacion = await q.first()
-    if (!asignacion) return response.notFound({ message: 'Consecutivo no encontrado' })
 
-    // PDF más reciente de ese rango y lista que contiene la fila.
-    const listados = await LiquidacionConvenioListado.query()
-      .where('sede_id', asignacion.sede_id)
-      .where('tipo', tipo)
-      .where('periodo_inicio', asignacion.periodo_inicio)
-      .where('periodo_fin', asignacion.periodo_fin)
-      .orderBy('id', 'desc')
-    const listado = listados.find((l) =>
-      l.convenios.some(
-        (f) =>
-          f.convenio_id === Number(asignacion.convenio_id) &&
-          f.consecutivo === consecutivo &&
-          f.anio === anio
-      )
-    )
-    if (!listado) return response.notFound({ message: 'Listado no encontrado' })
+    // PDF más reciente de la sede que imprimió ese número: primero con el
+    // convenio que hoy lo tiene; si no, cualquiera (un número que se corrió
+    // o se liberó sigue impreso en los PDF guardados).
+    const buscar = async (convenioId: number | null) => {
+      const fila: Record<string, number> = { consecutivo, anio }
+      if (convenioId !== null) fila.convenio_id = convenioId
+      const lq = LiquidacionConvenioListado.query()
+        .whereRaw('JSON_CONTAINS(convenios, ?)', [JSON.stringify(fila)])
+        .orderBy('id', 'desc')
+      if (sedeId) lq.where('sede_id', sedeId)
+      if (tipo) lq.where('tipo', tipo)
+      return lq.first()
+    }
+    const listado =
+      (asignacion ? await buscar(Number(asignacion.convenio_id)) : null) ?? (await buscar(null))
+    if (!listado) return response.notFound({ message: 'Consecutivo no encontrado' })
     return enviarPdf(response, listado)
   }
 }

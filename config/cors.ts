@@ -83,6 +83,11 @@ const corsConfig = defineConfig({
     'x-consecutivo-hasta',
     // Convenios pedidos sin nada que cancelar, omitidos del PDF.
     'x-convenios-omitidos',
+    // Renumeración del período (serie única por sede y año) y período cerrado.
+    'x-consecutivos-liberados',
+    'x-consecutivos-corridos',
+    'x-periodo-cerrado',
+    'x-convenios-sin-numero',
   ],
   credentials: true,
   maxAge: 90,

@@ -2,8 +2,9 @@
 //
 // Un PDF de "Listado de convenios" generado desde Liquidación RTM. Guarda la
 // foto de lo que se imprimió (filas con su consecutivo, montos, placas) para
-// reimprimirlo igual y con los mismos números. El consecutivo es por fila
-// (convenio), no por PDF. Ver consecutivo_listado_convenio_service.
+// reimprimirlo igual y con los mismos números, aunque después el período se
+// renumere. El consecutivo es por fila (convenio), no por PDF: serie única
+// por (sede, año). Ver consecutivo_listado_convenio_service.
 import { compose } from '@adonisjs/core/helpers'
 import { SedeScoped } from '#models/mixins/sede_scoped'
 import { DateTime } from 'luxon'
@@ -34,7 +35,7 @@ export interface ListadoConvenioFila {
 
 /** Fila ya numerada, tal como queda en la foto del listado e impresa en el PDF. */
 export interface ListadoConvenioFilaNumerada extends ListadoConvenioFila {
-  /** Consecutivo del convenio en su serie (sede, tipo, año). */
+  /** Consecutivo del convenio en la serie (sede, año), el vigente al imprimir. */
   consecutivo: number
   /** Año de la serie del consecutivo. */
   anio: number
