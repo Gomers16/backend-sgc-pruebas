@@ -144,12 +144,6 @@ const aFechaISO = (v: unknown): string =>
     ? DateTime.fromJSDate(v).toISODate()!
     : DateTime.fromISO(String(v).substring(0, 10)).toISODate()!
 
-const listaCsv = (v: unknown): string[] =>
-  String(v ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-
 /** Meses completos entre dos fechas, igual que turnos_rtms_controller.ts. */
 function mesesEntre(desdeISO: string, hoyISO: string): number {
   const desde = DateTime.fromISO(desdeISO, { zone: ZONA })
@@ -540,12 +534,22 @@ async function paginaClientes(
   const ids = (rows as any[]).map((r) => r.id)
   const placasPorCliente = new Map<number, string[]>()
   if (ids.length) {
+    // Una fila por vehículo, sin GROUP_CONCAT: MySQL lo corta en
+    // group_concat_max_len (1024 bytes) y una flota grande perdía placas
+    // (o dejaba una placa a medias).
     const vp = await Database.from('vehiculos')
       .whereIn('cliente_id', ids)
-      .groupBy('cliente_id')
-      .select('cliente_id')
-      .select(Database.raw('GROUP_CONCAT(placa ORDER BY placa) as placas'))
-    for (const r of vp) placasPorCliente.set(r.cliente_id, listaCsv(r.placas))
+      .whereNotNull('placa')
+      .orderBy('cliente_id')
+      .orderBy('placa')
+      .select('cliente_id', 'placa')
+    for (const r of vp) {
+      const placa = String(r.placa ?? '').trim()
+      if (!placa) continue
+      const lista = placasPorCliente.get(r.cliente_id) ?? []
+      lista.push(placa)
+      placasPorCliente.set(r.cliente_id, lista)
+    }
   }
 
   const data: FilaCola[] = (rows as any[]).map((r) => {
