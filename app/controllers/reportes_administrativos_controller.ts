@@ -32,6 +32,15 @@ import { excluirSegundaVez, excluirSegundaVezSql } from '#services/segunda_vez_s
 import { sqlConsecutivoDescuentoDelTurno } from '#services/consecutivo_descuento_service'
 import { tipoListadoDeMetodo } from '#services/consecutivo_listado_convenio_service'
 import { filasListadoConvenios, marcarEnListado } from '#services/listado_convenio_service'
+import {
+  baseSeccionDesglose,
+  claveGrupo,
+  idsPorGrupo,
+  normalizarIds,
+  verificarConteoGrupo,
+  type FiltrosDesglose,
+  type SeccionDesglose,
+} from '#services/liquidacion_desglose_ids_service'
 import { calcularPct, calcularSemaforo } from '#services/semaforo_service'
 import {
   COMERCIAL_POR_CONVENIO,
@@ -94,7 +103,6 @@ function parseRangoFechas(request: HttpContext['request']): {
   return { fechaInicio, fechaFin }
 }
 
-/** Convierte un GROUP_CONCAT(...) de MySQL ("1,2,3" | null | "") en number[]. */
 /** Clasificación de Retención (resumen y detalle) sobre turnos_rtms `t`. */
 const RETENCION_CLASIFICACION_SQL = `
   (CASE
@@ -105,12 +113,12 @@ const RETENCION_CLASIFICACION_SQL = `
   END)
 `
 
+/**
+ * Lista de ids de comisión que llega del cliente (arreglo o "1,2,3"): solo
+ * enteros positivos completos, sin vacíos ni repetidos (normalizarIds).
+ */
 function parseIdList(raw: unknown): number[] {
-  if (!raw) return []
-  return String(raw)
-    .split(',')
-    .filter((s) => s.length > 0)
-    .map(Number)
+  return normalizarIds(raw)
 }
 
 /**
@@ -3506,21 +3514,34 @@ export default class ReportesAdministrativosController {
     incluirIds?: boolean
   }) {
     const { fechaInicio, fechaFin, estado, tipoServicio, incluirIds } = opts
+    // Misma base (joins + filtros + sede) para el agregado y para los ids:
+    // liquidacion_desglose_ids_service.ts → baseSeccionDesglose().
+    const filtros: FiltrosDesglose = { fechaInicio, fechaFin, estado, tipoServicio }
 
-    const aplicarFiltrosComunes = (q: ReturnType<typeof Database.from>) => {
-      q.where('c.es_config', false).whereRaw('DATE(c.fecha_calculo) BETWEEN ? AND ?', [
-        fechaInicio,
-        fechaFin,
-      ])
-      if (tipoServicio) q.where('c.tipo_servicio', tipoServicio)
-      if (estado) q.where('c.estado', estado)
+    // Ids por grupo en una consulta aparte, fila a fila. Antes salían de
+    // GROUP_CONCAT, que MySQL corta en group_concat_max_len (1024 bytes) sin
+    // error: ~205 ids de 4 dígitos por grupo.
+    const ids = incluirIds
+      ? {
+          comerciales: await idsPorGrupo('comerciales', filtros),
+          asesoresConvenio: await idsPorGrupo('asesoresConvenio', filtros),
+          convenios: await idsPorGrupo('convenios', filtros),
+        }
+      : null
+    const idsDelGrupo = (
+      seccion: SeccionDesglose,
+      r: { asesor_id: unknown; convenio_id?: unknown },
+      nombre: string,
+      cantidad: number
+    ) => {
+      const clave = claveGrupo(seccion, r)
+      const g = ids![seccion].get(clave)
+      const comisionIds = g?.ids ?? []
+      verificarConteoGrupo(seccion, clave, nombre, cantidad, comisionIds)
+      return { comision_ids: comisionIds, comision_ids_pagables: g?.pagables ?? [] }
     }
-    const idsSelect = incluirIds
+    const montoPagableSelect = incluirIds
       ? [
-          Database.raw('GROUP_CONCAT(DISTINCT c.id) as comision_ids'),
-          Database.raw(
-            `GROUP_CONCAT(DISTINCT CASE WHEN c.estado IN ('PENDIENTE','APROBADA') THEN c.id END) as comision_ids_pagables`
-          ),
           // Monto real a pagar de esta fila: solo la porción PENDIENTE/APROBADA,
           // NO el total_asesor/total_convenio de la fila (que incluye también
           // lo ya PAGADA/ANULADA). Mismo criterio que calcTotalItem() en el
@@ -3532,20 +3553,10 @@ export default class ReportesAdministrativosController {
       : []
 
     // ===== Asesor Comercial =====
-    // sede: aplicarSede(qComerciales) antes de ejecutar (abajo)
-    const qComerciales = Database.from('comisiones as c').join(
-      'agentes_captacions as a',
-      'a.id',
-      'c.asesor_id'
-    )
-    aplicarFiltrosComunes(qComerciales)
-    qComerciales.where('a.tipo', 'ASESOR_COMERCIAL')
-
-    aplicarSede(qComerciales, 'c.sede_id')
-    const comercialesRows = (await qComerciales
+    const comercialesRows = (await baseSeccionDesglose('comerciales', filtros)
       .select('a.id as asesor_id', 'a.nombre as asesor_nombre')
       .select(Database.raw('GROUP_CONCAT(DISTINCT c.estado) as estados'))
-      .select(...idsSelect)
+      .select(...montoPagableSelect)
       .count('* as cantidad_vehiculos')
       .sum('c.monto_asesor as total_asesor')
       .groupBy('a.id', 'a.nombre')
@@ -3559,31 +3570,23 @@ export default class ReportesAdministrativosController {
       estados: String(r.estados ?? ''),
       ...(incluirIds
         ? {
-            comision_ids: parseIdList(r.comision_ids),
-            comision_ids_pagables: parseIdList(r.comision_ids_pagables),
+            ...idsDelGrupo('comerciales', r, r.asesor_nombre, Number(r.cantidad_vehiculos)),
             monto_pagable: Number(r.monto_pagable) || 0,
           }
         : {}),
     }))
 
     // ===== Asesor Convenio =====
-    // sede: aplicarSede(qAsesoresConvenio) antes de ejecutar (abajo)
-    const qAsesoresConvenio = Database.from('comisiones as c')
-      .join('agentes_captacions as a', 'a.id', 'c.asesor_id')
-      .leftJoin('convenios as conv', 'conv.id', 'c.convenio_id')
-    aplicarFiltrosComunes(qAsesoresConvenio)
-    qAsesoresConvenio.where('a.tipo', 'ASESOR_CONVENIO')
-
-    aplicarSede(qAsesoresConvenio, 'c.sede_id')
-    const asesoresConvenioRows = (await qAsesoresConvenio
+    const asesoresConvenioRows = (await baseSeccionDesglose('asesoresConvenio', filtros)
       .select(
         'a.id as asesor_id',
         'a.nombre as asesor_nombre',
+        'conv.id as convenio_id',
         'conv.nombre as convenio_nombre',
         'conv.doc_numero as convenio_doc_numero'
       )
       .select(Database.raw('GROUP_CONCAT(DISTINCT c.estado) as estados'))
-      .select(...idsSelect)
+      .select(...montoPagableSelect)
       .count('* as cantidad_vehiculos')
       .sum('c.monto_asesor as total_asesor')
       .sum('c.monto_convenio as total_convenio')
@@ -3603,8 +3606,7 @@ export default class ReportesAdministrativosController {
       estados: String(r.estados ?? ''),
       ...(incluirIds
         ? {
-            comision_ids: parseIdList(r.comision_ids),
-            comision_ids_pagables: parseIdList(r.comision_ids_pagables),
+            ...idsDelGrupo('asesoresConvenio', r, r.asesor_nombre, Number(r.cantidad_vehiculos)),
             monto_pagable: Number(r.monto_pagable) || 0,
           }
         : {}),
@@ -3612,24 +3614,17 @@ export default class ReportesAdministrativosController {
 
     // ===== Convenio (solo asesor comercial referenciando un convenio —
     // los asesores tipo ASESOR_CONVENIO ya están arriba, no se duplican) =====
-    // sede: aplicarSede(qConvenios) antes de ejecutar (abajo)
-    const qConvenios = Database.from('comisiones as c')
-      .join('agentes_captacions as a', 'a.id', 'c.asesor_id')
-      .join('convenios as conv', 'conv.id', 'c.convenio_id')
-    aplicarFiltrosComunes(qConvenios)
-    qConvenios.where('a.tipo', 'ASESOR_COMERCIAL')
-
-    aplicarSede(qConvenios, 'c.sede_id')
-    const conveniosRows = (await qConvenios
+    const conveniosRows = (await baseSeccionDesglose('convenios', filtros)
       .select(
         'conv.id as convenio_id',
         'conv.nombre as convenio_nombre',
         'conv.doc_numero as convenio_doc_numero',
         'conv.metodo_pago as convenio_metodo_pago',
+        'a.id as asesor_id',
         'a.nombre as asesor_comercial_nombre'
       )
       .select(Database.raw('GROUP_CONCAT(DISTINCT c.estado) as estados'))
-      .select(...idsSelect)
+      .select(...montoPagableSelect)
       .count('* as cantidad_vehiculos')
       .sum('c.monto_convenio as total_convenio')
       .groupBy('conv.id', 'conv.nombre', 'conv.doc_numero', 'conv.metodo_pago', 'a.id', 'a.nombre')
@@ -3648,8 +3643,7 @@ export default class ReportesAdministrativosController {
       estados: String(r.estados ?? ''),
       ...(incluirIds
         ? {
-            comision_ids: parseIdList(r.comision_ids),
-            comision_ids_pagables: parseIdList(r.comision_ids_pagables),
+            ...idsDelGrupo('convenios', r, r.convenio_nombre, Number(r.cantidad_vehiculos)),
             monto_pagable: Number(r.monto_pagable) || 0,
           }
         : {}),
@@ -4564,10 +4558,8 @@ export default class ReportesAdministrativosController {
       return response.badRequest({ message: 'secciones es requerido' })
     }
 
-    const parseIds = (raw: unknown): number[] =>
-      Array.isArray(raw)
-        ? raw.map((id: unknown) => Number(id)).filter((id: number) => Number.isFinite(id))
-        : []
+    // Solo enteros positivos completos, sin vacíos ni repetidos.
+    const parseIds = (raw: unknown): number[] => normalizarIds(raw)
 
     const DEFS: {
       key: string

@@ -25,6 +25,11 @@ import {
 } from '#services/ticket_comision_origen_service'
 import { consecutivoDescuentoDeTickets } from '#services/consecutivo_descuento_service'
 import {
+  analizarIds,
+  evaluarListaCompleta,
+  gruposPagablesLiquidacionRtm,
+} from '#services/liquidacion_desglose_ids_service'
+import {
   TEXTO_CASO,
   ajustesEdicionFacturaPorComision,
   casoDeComisionGuardada,
@@ -1117,9 +1122,19 @@ export default class ComisionesController {
       return response.badRequest({ message: "accion debe ser 'APROBAR' o 'PAGAR'" })
     }
 
-    const idsNumericos = [
-      ...new Set((ids as unknown[]).map((id) => Number(id)).filter((id) => Number.isFinite(id))),
-    ]
+    // Solo enteros positivos completos (sin vacíos, decimales ni texto). Un id
+    // que no se entiende no se descarta en silencio: se rechaza el pago entero.
+    const { ids: idsNumericos, invalidos } = analizarIds(ids)
+    if (invalidos.length > 0) {
+      return response.badRequest({
+        code: 'IDS_INVALIDOS',
+        message: `ids contiene valores que no son ids de comisión: ${invalidos
+          .slice(0, 10)
+          .map((v) => JSON.stringify(v))
+          .join(', ')}`,
+        invalidos: invalidos.slice(0, 50),
+      })
+    }
     if (idsNumericos.length === 0) {
       return response.badRequest({ message: 'ids no contiene valores numéricos válidos' })
     }
@@ -1163,6 +1178,30 @@ export default class ComisionesController {
       ? tipoPeriodoRaw
       : null
 
+    // Pago desde el modal Liquidar: la lista debe ser la unión de filas
+    // COMPLETAS (comision_ids_pagables de cada fila) del período. Si llega
+    // cortada (p. ej. el GROUP_CONCAT de antes, o datos que cambiaron desde
+    // que se abrió el modal), no se paga una parte en silencio.
+    if (accion === 'PAGAR' && tipoOrigen === 'MODAL_LIQUIDAR') {
+      const fi = DateTime.fromISO(String(fechaInicioRaw ?? ''))
+      const ff = DateTime.fromISO(String(fechaFinRaw ?? ''))
+      if (fi.isValid && ff.isValid) {
+        const grupos = await gruposPagablesLiquidacionRtm(fi.toISODate()!, ff.toISODate()!)
+        const r = evaluarListaCompleta(idsNumericos, grupos)
+        if (!r.ok) {
+          const g = r.incompletos[0]
+          return response.conflict({
+            code: 'LISTA_PARCIAL_LIQUIDACION',
+            message: g
+              ? `No se pagó nada: la lista llegó incompleta para ${g.nombre} (${g.recibidos} de ${g.esperados} comisiones por pagar en el período). Recarga la liquidación y vuelve a intentarlo.`
+              : `No se pagó nada: ${r.fueraDeGrupo.length} comisión(es) enviadas no están por pagar en este período. Recarga la liquidación y vuelve a intentarlo.`,
+            incompletos: r.incompletos.map((i) => ({ ...i, faltantes: i.faltantes.slice(0, 50) })),
+            fuera_de_grupo: r.fueraDeGrupo.slice(0, 50),
+          })
+        }
+      }
+    }
+
     const trx = await Database.transaction()
     try {
       const idsActualizadas: number[] = []
@@ -1189,6 +1228,19 @@ export default class ComisionesController {
           .whereIn('id', idsNumericos)
           .where('es_config', false)
           .whereIn('estado', ['PENDIENTE', 'APROBADA'])
+
+        // Todo lo pedido debe poderse pagar; si alguna ya se pagó, se anuló o
+        // no existe, no se paga el resto en silencio.
+        if (comisiones.length !== idsNumericos.length) {
+          const encontradas = new Set(comisiones.map((c) => c.id))
+          const noPagables = idsNumericos.filter((id) => !encontradas.has(id))
+          await trx.rollback()
+          return response.conflict({
+            code: 'COMISIONES_NO_PAGABLES',
+            message: `No se pagó nada: ${noPagables.length} de ${idsNumericos.length} comisiones ya no están pendientes ni aprobadas (o no existen). Recarga y vuelve a intentarlo.`,
+            ids: noPagables.slice(0, 50),
+          })
+        }
 
         const comisionesRtmPagadas: Comision[] = []
 
