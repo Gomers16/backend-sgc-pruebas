@@ -60,9 +60,9 @@
 > Actualizado: 2026-12-11 (**ids de Liquidación RTM sin GROUP_CONCAT y pago masivo que rechaza listas parciales**, commit `ea1b617`, merge `eb599ae`; en producción local y servidor): nuevo `app/services/liquidacion_desglose_ids_service.ts`. Detalle en **Comisiones y Liquidaciones → Ids del desglose de Liquidación RTM**.
 >
 > **Estado de sincronización (vigente, 2026-12-11; revisado el 2026-12-23):**
-> - **Pruebas:** `main` en `bafce61`, con push.
+> - **Pruebas:** código en `bafce61`, con push; después solo hay commits de este mapa.
 > - **Servidor real:** backend `bafce61` y front `71dcea4`, migración **1824** aplicada el 2026-12-11 (dato del despliegue informado por el usuario; no se consultó el servidor al escribir este mapa). Incluye la 1823, de la que depende la 1824. **Sin confirmar aquí:** si 1816 y 1818 están aplicadas en el servidor.
-> - **Producción local** (PC de la oficina, `C:\dev\backend-sgc`): todos los archivos versionados son idénticos a `bafce61` (comparados el 2026-12-23, sin contar fin de línea), tests y mapas incluidos; esta actualización del mapa todavía no está copiada allí. Copiado **sin commit**: su HEAD sigue en `a673828` (GitHub respondió 403 a ese repo el 2026-12-03), así que el árbol modificado es a propósito.
+> - **Producción local** (PC de la oficina, `C:\dev\backend-sgc`): todos los archivos versionados son idénticos a `bafce61` (comparados el 2026-12-23, sin contar fin de línea), tests incluidos, y este mapa se copia desde pruebas. El código está copiado **sin commit** sobre `a673828` (encima solo hay commits de este mapa), así que el árbol modificado es a propósito. **Sin push:** GitHub tiene deshabilitado ese repo (403 "excessive resource use", el 2026-12-03 y otra vez el 2026-12-23).
 > - **BD local de la oficina** (consultada el 2026-12-23): registradas todas hasta la **1824** menos **1816, 1818 y 1822**. La columna de la 1822 sí existe (se creó por SQL). `migration:run` aquí correría las tres. El PC de la casa tiene otra BD local: allí constaban 1816, 1818 y todas hasta la 1823 el 2026-12-10; la 1824 no está comprobada.
 > - **Fuera de `main`:** Reportes → Asesores, en `rescate/reporte-asesores-20261211` (ver Deuda técnica).
 > - **No usar `deploy-server.bat`**: corre `migration:run --force` antes de reiniciar pm2.
